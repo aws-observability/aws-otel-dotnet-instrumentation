@@ -266,6 +266,23 @@ public class OtlpAwsSpanExporterConfigurationTests : PluginTests
         CustomizeExporterTest(config, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", new Plugin().ConfigureTracesOptions, expectSigning: false);
     }
 
+    // In Lambda, a custom traces endpoint disables the X-Ray UDP exporter. Per the OTLP exporter spec the
+    // generic endpoint is the fallback for traces, and empty values are treated as unset, matching ADOT
+    // Python, JavaScript, and Java.
+    [Theory]
+    [InlineData(null, null, false)]
+    [InlineData("", null, false)]
+    [InlineData(null, "", false)]
+    [InlineData("", "", false)]
+    [InlineData("http://my-collector:4318/v1/traces", null, true)]
+    [InlineData(null, "http://my-collector:4318", true)]
+    [InlineData("http://my-collector:4318/v1/traces", "", true)]
+    [InlineData("", "http://my-collector:4318", true)]
+    public void HasCustomTracesEndpointTreatsEmptyValuesAsUnset(string? tracesEndpoint, string? endpoint, bool expected)
+    {
+        Assert.Equal(expected, Plugin.HasCustomTracesEndpoint(tracesEndpoint, endpoint));
+    }
+
     [Fact]
     public void ShouldPreserveUpstreamTraceAndBatchSettings()
     {

@@ -11,6 +11,9 @@ For any change that affects end users of this package, please add an entry under
 If your change does not need a CHANGELOG entry, add the "skip changelog" label to your PR.
 
 ## Unreleased
+- fix: in Lambda, treat empty `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` values as
+  unset, so traces fall back to the X-Ray UDP exporter instead of being dropped
+  ([#PR](https://github.com/aws-observability/aws-otel-dotnet-instrumentation/pull/PR))
 
 ## v1.16.0 - 2026-11-19
 - **(Breaking Change)** In AWS Lambda, the compact JSON console log exporter is no longer added to every function,
