@@ -226,7 +226,7 @@ jobs:
 
   application-signals-e2e-test:
     name: "Application Signals E2E Test"
-    needs: [ build, build-x64-musl ]
+    needs: [ build, build-x64-musl, build-arm64 ]
     uses: ./.github/workflows/application-signals-e2e-test.yml
     secrets: inherit
     permissions:
