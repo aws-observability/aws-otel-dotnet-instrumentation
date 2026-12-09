@@ -33,3 +33,9 @@ variable "enable_collector_layer" {
   description = "Enables building and usage of a layer for the collector. If false, it means either the SDK layer includes the collector or it is not used."
   default     = false
 }
+
+variable "lambda_role_arn" {
+  type        = string
+  description = "ARN of an existing IAM role to use as the Lambda execution role. If empty, a new role is created."
+  default     = ""
+}
