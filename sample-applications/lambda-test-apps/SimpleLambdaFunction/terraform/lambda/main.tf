@@ -33,7 +33,9 @@ module "test-function" {
   tracing_mode = var.tracing_mode
 
   # Use a pre-provisioned execution role when lambda_role_arn is set; otherwise the
-  # module creates the role and attaches the policies below.
+  # module creates the role and attaches the policies below. A pre-provisioned role
+  # gets none of these policies, so it must already trust lambda.amazonaws.com and
+  # grant s3:ListAllMyBuckets, AWSLambdaBasicExecutionRole and AWSXRayDaemonWriteAccess.
   create_role = var.lambda_role_arn == ""
   lambda_role = var.lambda_role_arn
 
