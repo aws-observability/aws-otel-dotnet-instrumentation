@@ -30,10 +30,19 @@ internal sealed class CloudWatchPluginEventSource : EventSource
 
     [Event(
         2,
-        Message = "Unsupported OTEL_TRACES_SAMPLER value '{0}'. CloudWatch span metrics were not enabled.",
-        Level = EventLevel.Error)]
+        Message = "OTEL_TRACES_SAMPLER value '{0}' is not one the CloudWatch plugin can recreate. The configured sampler is kept and not wrapped, so span metrics only count the spans it records.",
+        Level = EventLevel.Warning)]
     public void UnsupportedSamplerConfiguration(string samplerName)
     {
         this.WriteEvent(2, samplerName);
+    }
+
+    [Event(
+        3,
+        Message = "Span metrics are wired by the host distribution; the CloudWatch plugin registers nothing itself.",
+        Level = EventLevel.Informational)]
+    public void SpanMetricsWiredByHost()
+    {
+        this.WriteEvent(3);
     }
 }

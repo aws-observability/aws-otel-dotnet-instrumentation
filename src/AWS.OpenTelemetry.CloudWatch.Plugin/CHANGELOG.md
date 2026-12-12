@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+* Fix: an unsupported `OTEL_TRACES_SAMPLER` value, such as `xray` (the AWS
+  Distro for OpenTelemetry .NET default), no longer throws `NotSupportedException`,
+  which failed the whole automatic instrumentation start-up. The plugin keeps
+  the configured sampler, logs a warning (event 2, now at Warning level), and
+  still registers the span metrics.
+* A host distribution that bundles the plugin can own the span metrics wiring:
+  with the AppContext switch `AWS.OpenTelemetry.CloudWatchPluginOtel.SpanMetricsWiredByHost`
+  set, `CloudWatchPlugin` registers nothing. The AWS Distro for OpenTelemetry
+  .NET sets it for `CLOUDWATCH_APM_MODE=dual` and `v2`.
+
 * Fix unbounded span metrics cardinality on SERVER spans: the legacy fallback for
   `server.address`/`server.port` now uses `net.host.name`/`net.host.port` on SERVER
   spans instead of `net.peer.name`/`net.peer.port`, which describe the client

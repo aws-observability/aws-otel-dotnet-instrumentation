@@ -150,6 +150,15 @@ function Get-Environment-Variables-Table([string]$InstallDir, [string]$OTelServi
         $vars.Add("OTEL_SERVICE_NAME", $OTelServiceName)
     }
 
+    # CLOUDWATCH_APM_MODE=dual|v2 (read from the current session) export the CloudWatch plugin span
+    # metrics through the OTLP metrics exporter, so they do not get the OTEL_METRICS_EXPORTER=none
+    # default. The mode is passed on, because a Windows service only sees the variables set here.
+    $apmMode = "$env:CLOUDWATCH_APM_MODE".Trim().ToLowerInvariant()
+    if ($apmMode -eq "dual" -or $apmMode -eq "v2") {
+        $vars.Remove("OTEL_METRICS_EXPORTER")
+        $vars.Add("CLOUDWATCH_APM_MODE", $apmMode)
+    }
+
     return $vars
 }
 
@@ -187,7 +196,8 @@ function Remove-Windows-Service([string]$WindowsServiceName) {
         "DOTNET_STARTUP_HOOKS",
         # OpenTelemetry
         "OTEL_DOTNET_",
-        "OTEL_"
+        "OTEL_",
+        "CLOUDWATCH_APM_MODE"
     )
 
     $regPath = "HKLM:SYSTEM\CurrentControlSet\Services\"

@@ -58,16 +58,16 @@ public class EventSourceTests
     }
 
     [Fact]
-    public void UnsupportedSamplerConfigurationIsLoggedAtErrorLevel()
+    public void UnsupportedSamplerConfigurationIsLoggedAtWarningLevel()
     {
         using var environment = new SamplerEnvironment("xray", null);
         using var listener = new CloudWatchPluginEventListener();
 
-        Assert.Throws<NotSupportedException>(() => SamplerFactory.Create());
+        Assert.Null(SamplerFactory.Create());
 
         var eventData = Assert.Single(listener.Events);
         Assert.Equal(2, eventData.EventId);
-        Assert.Equal(EventLevel.Error, eventData.Level);
+        Assert.Equal(EventLevel.Warning, eventData.Level);
         Assert.Equal("xray", eventData.Payload![0]);
     }
 
@@ -81,7 +81,7 @@ public class EventSourceTests
         {
             if (eventSource.Name == "OpenTelemetry-AWS-CloudWatchPluginOtel")
             {
-                this.EnableEvents(eventSource, EventLevel.Error);
+                this.EnableEvents(eventSource, EventLevel.Informational);
             }
         }
 

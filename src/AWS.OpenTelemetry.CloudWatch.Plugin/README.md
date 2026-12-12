@@ -50,8 +50,25 @@ upstream distribution's managed assemblies directory under
 When combining this with another plugin, separate assembly-qualified names with
 `:`, keeping `CloudWatchPlugin` last. Standard upstream sampler configuration
 through `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` is supported.
-Unsupported `OTEL_TRACES_SAMPLER` values are rejected rather than replaced with
-a different sampling policy.
+For any other `OTEL_TRACES_SAMPLER` value (for example `xray`, which a host
+distribution configures itself), the plugin keeps the sampler that is already
+configured instead of replacing it with a different sampling policy, logs a
+warning, and still registers the span metrics. The span metrics then count only
+the spans that sampler records; the AWS Distro for OpenTelemetry .NET records
+every span when Application Signals is enabled.
+
+### AWS Distro for OpenTelemetry .NET
+
+The AWS Distro for OpenTelemetry .NET bundles this plugin. With Application
+Signals enabled, `CLOUDWATCH_APM_MODE=dual` or `v2` turns the span metrics on
+without an `OTEL_DOTNET_AUTO_PLUGINS` entry; see
+[Application Signals and OpenTelemetry span metrics](../../docs/application-signals-span-metrics.md).
+The distribution then wires the span metrics itself and sets the AppContext
+switch `AWS.OpenTelemetry.CloudWatchPluginOtel.SpanMetricsWiredByHost`, and a
+`CloudWatchPlugin` entry in `OTEL_DOTNET_AUTO_PLUGINS` registers nothing. The
+automatic instrumentation version the distribution ships does not load this
+plugin from an `OTEL_DOTNET_AUTO_PLUGINS` entry (it accepts only `IPlugin`
+implementations), so use `CLOUDWATCH_APM_MODE` there.
 
 ## Manual OpenTelemetry SDK registration
 

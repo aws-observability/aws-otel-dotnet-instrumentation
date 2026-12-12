@@ -24,7 +24,7 @@ public class SamplerFactoryTests
         using var environment = new SamplerEnvironment(samplerName, samplerArgument);
         var expected = CreateExpectedSampler(samplerName, samplerArgument);
 
-        var actual = SamplerFactory.Create();
+        var actual = Assert.IsAssignableFrom<Sampler>(SamplerFactory.Create());
 
         Assert.Equal(expected.Description, actual.Description);
     }
@@ -33,10 +33,10 @@ public class SamplerFactoryTests
     public void CreateReadsEnvironmentForEveryCall()
     {
         using var alwaysOffEnvironment = new SamplerEnvironment("always_off", null);
-        var alwaysOffSampler = SamplerFactory.Create();
+        var alwaysOffSampler = Assert.IsAssignableFrom<Sampler>(SamplerFactory.Create());
 
         using var alwaysOnEnvironment = new SamplerEnvironment("always_on", null);
-        var alwaysOnSampler = SamplerFactory.Create();
+        var alwaysOnSampler = Assert.IsAssignableFrom<Sampler>(SamplerFactory.Create());
 
         Assert.Equal("AlwaysOffSampler", alwaysOffSampler.Description);
         Assert.Equal("AlwaysOnSampler", alwaysOnSampler.Description);
@@ -47,13 +47,12 @@ public class SamplerFactoryTests
     [InlineData("unknown")]
     [InlineData("xray")]
     [InlineData("alwayson")]
-    public void CreateRejectsUnsupportedSampler(string samplerName)
+    public void CreateReturnsNullForUnsupportedSampler(string samplerName)
     {
         using var environment = new SamplerEnvironment(samplerName, null);
 
-        var exception = Assert.Throws<NotSupportedException>(() => SamplerFactory.Create());
-
-        Assert.Contains(samplerName, exception.Message);
+        // No exception: throwing here would fail the whole automatic instrumentation start-up.
+        Assert.Null(SamplerFactory.Create());
     }
 
     private static Sampler CreateExpectedSampler(string? samplerName, string? samplerArgument)

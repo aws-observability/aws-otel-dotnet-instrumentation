@@ -53,13 +53,39 @@ public static class SpanMetricsTracerProviderBuilderExtensions
         lock (RegistrationLock)
         {
             builder.SetSampler(AlwaysRecordSampler.Create(rootSampler));
-            if (!Registrations.TryGetValue(builder, out _))
-            {
-                builder.AddProcessor(new SpanMetricsConnector());
-                Registrations.Add(builder, new object());
-            }
+            TryAddSpanMetricsProcessor(builder);
         }
 
         return builder;
+    }
+
+    /// <summary>
+    /// Registers the span metrics processor once per builder, without changing the sampler.
+    /// </summary>
+    /// <remarks>
+    /// For a host distribution that bundles this plugin and installs its own record-everything
+    /// sampler. The span metrics only count the spans the configured sampler records.
+    /// </remarks>
+    /// <param name="builder">The tracer provider builder.</param>
+    /// <returns><see langword="true"/> when the processor was added; <see langword="false"/> when the builder already had it.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="builder"/> is null.</exception>
+    internal static bool TryAddSpanMetricsProcessor(TracerProviderBuilder builder)
+    {
+        if (builder is null)
+        {
+            throw new ArgumentNullException(nameof(builder));
+        }
+
+        lock (RegistrationLock)
+        {
+            if (Registrations.TryGetValue(builder, out _))
+            {
+                return false;
+            }
+
+            builder.AddProcessor(new SpanMetricsConnector());
+            Registrations.Add(builder, new object());
+            return true;
+        }
     }
 }
