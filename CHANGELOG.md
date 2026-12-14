@@ -15,9 +15,9 @@ If your change does not need a CHANGELOG entry, add the "skip changelog" label t
   (`traces.span.metrics.*`) of the now bundled CloudWatch plugin for OpenTelemetry next to, or
   instead of, the Application Signals metrics. `v1` (the default) is unchanged. `dual` adds the span
   metrics through the OTLP metrics exporter (default `http://localhost:4318/v1/metrics`); `v2` emits
-  only the span metrics and defaults traces to `http://localhost:4318/v1/traces` (requires Transaction Search). Only the
-  signal-specific OTLP endpoint variables count as explicit settings, and the launch scripts no
-  longer default `OTEL_METRICS_EXPORTER` to `none` in `dual` and `v2`. See
+  only the span metrics and defaults traces to `http://localhost:4318/v1/traces` (requires
+  Transaction Search). Only the signal-specific OTLP endpoint variables count as explicit settings,
+  and the launch scripts no longer default `OTEL_METRICS_EXPORTER` to `none` in `dual` and `v2`. See
   [docs/application-signals-span-metrics.md](docs/application-signals-span-metrics.md).
 
 ## v1.16.0 - 2026-11-19
