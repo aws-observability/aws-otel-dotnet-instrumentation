@@ -12,7 +12,15 @@ internal static class SamplerFactory
     private const string TracesSamplerEnvironmentVariable = "OTEL_TRACES_SAMPLER";
     private const string TracesSamplerArgumentEnvironmentVariable = "OTEL_TRACES_SAMPLER_ARG";
 
-    public static Sampler Create()
+    /// <summary>
+    /// Recreates the sampler selected by <c>OTEL_TRACES_SAMPLER</c> and <c>OTEL_TRACES_SAMPLER_ARG</c>.
+    /// </summary>
+    /// <returns>
+    /// The sampler, or <see langword="null"/> when <c>OTEL_TRACES_SAMPLER</c> names a sampler this
+    /// plugin cannot recreate, such as <c>xray</c>, which a host distribution configures itself.
+    /// The caller then keeps the sampler that is already configured.
+    /// </returns>
+    public static Sampler? Create()
     {
         // OTel parses sampler configuration internally and exposes no supported way for a plugin
         // to read the configured sampler, so recreate it here before wrapping it.
@@ -54,9 +62,11 @@ internal static class SamplerFactory
             return new ParentBasedSampler(CreateTraceIdRatioSampler(samplerArgument));
         }
 
+        // Do not throw: an exception here fails the whole automatic instrumentation start-up, and
+        // OTEL_TRACES_SAMPLER=xray is the default of the AWS Distro for OpenTelemetry .NET.
+        // Do not replace the sampler with a different policy either; keep the configured one.
         CloudWatchPluginEventSource.Log.UnsupportedSamplerConfiguration(samplerName);
-        throw new NotSupportedException(
-            $"OTEL_TRACES_SAMPLER value '{samplerName}' is not supported by the CloudWatch plugin.");
+        return null;
     }
 
     private static Sampler CreateTraceIdRatioSampler(string? samplerArgument)

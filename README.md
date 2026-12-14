@@ -18,6 +18,13 @@ The AWS Distro for OpenTelemetry for .NET supports AWS SDK for .NET **v4** and r
 
 Although this repository is released under the Apache-2.0 license, some Dockerfiles uses Windows as a base image, which is licensed under the following terms https://learn.microsoft.com/en-us/virtualization/windowscontainers/images-eula.
 
+## Application Signals and OpenTelemetry span metrics
+
+With Application Signals enabled, `CLOUDWATCH_APM_MODE` (`v1` default, `dual`, `v2`) selects whether
+the distribution emits the Application Signals metrics, the OpenTelemetry span metrics of the bundled
+CloudWatch plugin for OpenTelemetry, or both. See
+[Application Signals and OpenTelemetry span metrics](docs/application-signals-span-metrics.md).
+
 ## Supported Versions
 
 This project ensures compatibility with the following supported .NET versions: .NET 8.0, 9.0, and 10.0.

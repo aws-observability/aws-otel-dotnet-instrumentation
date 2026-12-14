@@ -68,6 +68,14 @@
     <ProjectReference Include="../AWS.Distro.OpenTelemetry.ServiceEvents/AWS.Distro.OpenTelemetry.ServiceEvents.csproj" PrivateAssets="All" />
   </ItemGroup>
 
+  <!-- The CloudWatch plugin for OpenTelemetry is bundled and wired by this project's Plugin for
+       CLOUDWATCH_APM_MODE=dual and v2 (see CloudWatchSpanMetricsWiring), so it ships and loads with
+       the distribution; no OTEL_DOTNET_AUTO_PLUGINS entry is needed. All target frameworks, including
+       net472. In v1 the plugin assembly is not loaded. -->
+  <ItemGroup>
+    <ProjectReference Include="../AWS.OpenTelemetry.CloudWatch.Plugin/AWS.OpenTelemetry.CloudWatch.Plugin.csproj" PrivateAssets="All" />
+  </ItemGroup>
+
   <PropertyGroup Condition=" '$(_IsPacking)' == 'true' ">
     <!-- NuGet packages -->
     <IsPackable>true</IsPackable>
@@ -169,6 +177,26 @@
     <Content Include="../AWS.Distro.OpenTelemetry.ServiceEvents/bin/Release/net10.0/AWS.Distro.OpenTelemetry.ServiceEvents.dll">
         <Pack>true</Pack>
         <PackagePath>lib\net10.0</PackagePath>
+    </Content>
+    <!-- Add AWS.OpenTelemetry.CloudWatchPluginOtel DLLs (the bundled CloudWatch plugin).
+         Same reason as above: the ProjectReference uses PrivateAssets="All", and Plugin.cs references
+         the plugin's types (CloudWatchSpanMetricsWiring) in CLOUDWATCH_APM_MODE=dual and v2. Packed from
+         this project's output, the copy the release workflow signs (like OpenTelemetry.Instrumentation.AWS). -->
+    <Content Include="./bin/Release/net8.0/AWS.OpenTelemetry.CloudWatchPluginOtel.dll">
+        <Pack>true</Pack>
+        <PackagePath>lib\net8.0</PackagePath>
+    </Content>
+    <Content Include="./bin/Release/net9.0/AWS.OpenTelemetry.CloudWatchPluginOtel.dll">
+        <Pack>true</Pack>
+        <PackagePath>lib\net9.0</PackagePath>
+    </Content>
+    <Content Include="./bin/Release/net10.0/AWS.OpenTelemetry.CloudWatchPluginOtel.dll">
+        <Pack>true</Pack>
+        <PackagePath>lib\net10.0</PackagePath>
+    </Content>
+    <Content Include="./bin/Release/net472/AWS.OpenTelemetry.CloudWatchPluginOtel.dll">
+        <Pack>true</Pack>
+        <PackagePath>lib\net472</PackagePath>
     </Content>
   </ItemGroup>
 

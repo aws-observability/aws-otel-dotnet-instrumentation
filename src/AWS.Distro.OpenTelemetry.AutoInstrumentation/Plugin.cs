@@ -64,6 +64,10 @@ public class Plugin :
     /// OTEL_AWS_APPLICATION_SIGNALS_ENABLED
     /// </summary>
     public static readonly string ApplicationSignalsEnabledConfig = "OTEL_AWS_APPLICATION_SIGNALS_ENABLED";
+
+    // CLOUDWATCH_APM_MODE=dual|v2 defaults, used only when the signal-specific endpoint is unset.
+    internal static readonly string DefaultSpanMetricsEndpoint = "http://localhost:4318/v1/metrics";
+    internal static readonly string DefaultV2TracesEndpoint = "http://localhost:4318/v1/traces";
     internal static readonly string LambdaApplicationSignalsRemoteEnvironment = "LAMBDA_APPLICATION_SIGNALS_REMOTE_ENVIRONMENT";
 
     // The optional "\.cn" suffix covers the AWS China partition (cn-north-1, cn-northwest-1), whose
@@ -116,6 +120,12 @@ public class Plugin :
     private static readonly string OtelExporterOtlpEndpointConfig = "OTEL_EXPORTER_OTLP_ENDPOINT";
     private static readonly string? OtelExporterOtlpEndpoint = System.Environment.GetEnvironmentVariable(OtelExporterOtlpEndpointConfig);
 
+    // CLOUDWATCH_APM_MODE=dual|v2 defaults: the CloudWatch agent's OTLP/HTTP receiver.
+    private static readonly string OtelExporterOtlpMetricsEndpointConfig = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT";
+    private static readonly string FileBasedConfigurationEnabledConfig = "OTEL_EXPERIMENTAL_FILE_BASED_CONFIGURATION_ENABLED";
+    private static readonly string AutoPluginsConfig = "OTEL_DOTNET_AUTO_PLUGINS";
+    private static readonly string MetricsEnabledConfig = "OTEL_DOTNET_AUTO_METRICS_ENABLED";
+
     private static readonly string FormatOtelSampledTracesBinaryPrefix = "T1S";
     private static readonly string FormatOtelUnSampledTracesBinaryPrefix = "T1U";
     private static readonly string RuntimeMetricMeterName = "OpenTelemetry.Instrumentation.Runtime";
@@ -132,6 +142,8 @@ public class Plugin :
             { "telemetry.distro.version", Version.version + "-aws" },
         };
 
+    private static int apmModeLogged;
+
     private Sampler? sampler;
 
     internal enum OtlpSignal
@@ -146,6 +158,9 @@ public class Plugin :
     /// </summary>
     public void Initializing()
     {
+        // Before any provider is built, and before any plugin's provider callbacks run.
+        this.InitializeApmMode();
+
 #if !NETFRAMEWORK
         this.InitializeDynamicInstrumentation();
         this.InitializeServiceEvents();
@@ -191,8 +206,8 @@ public class Plugin :
 
             tracerProvider.AddProcessor(AttributePropagatingSpanProcessorBuilder.Create().Build());
 
-            // Disable Application Metrics for Lambda environment
-            if (!AwsSpanProcessingUtil.IsLambdaEnvironment())
+            // Disable Application Metrics for Lambda environment, and in CLOUDWATCH_APM_MODE=v2
+            if (!AwsSpanProcessingUtil.IsLambdaEnvironment() && this.GetApmMode().EmitsApplicationSignalsMetrics())
             {
                 // https://github.com/open-telemetry/opentelemetry-dotnet/blob/main/src/OpenTelemetry.Exporter.OpenTelemetryProtocol/README.md#enable-metric-exporter
                 // for setting the temporatityPref.
@@ -295,6 +310,13 @@ public class Plugin :
     /// <param name="options">The configured upstream OTLP trace exporter options.</param>
     public void ConfigureTracesOptions(OtlpExporterOptions options)
     {
+        if (this.GetApmMode() == CloudWatchApmMode.V2)
+        {
+            // V2 sends traces to the CloudWatch agent's OTLP endpoint (:4318) instead of the
+            // Application Signals one.
+            ApplyDefaultOtlpEndpoint(options, OtelExporterOtlpTracesEndpointConfig, DefaultV2TracesEndpoint);
+        }
+
         if (this.ShouldConfigureOtlpAwsExporter(OtlpSignal.Traces, out var isLegacyPath))
         {
             if (isLegacyPath)
@@ -325,6 +347,11 @@ public class Plugin :
             var resource = resourceBuilder.Build();
             var processor = AwsMetricAttributesSpanProcessorBuilder.Create(resource).Build();
             builder.AddProcessor(processor);
+
+            // Registered here, before upstream adds the span exporters, so the span metrics marker
+            // the processor sets (and removes when metrics cannot be emitted) is final when a span
+            // is exported.
+            this.AddCloudWatchSpanMetricsProcessor(builder);
         }
 
         builder.AddAWSInstrumentation();
@@ -418,6 +445,13 @@ public class Plugin :
     /// <param name="options">The configured upstream OTLP metric exporter options.</param>
     public void ConfigureMetricsOptions(OtlpExporterOptions options)
     {
+        if (this.RegistersSpanMetrics())
+        {
+            // Dual and v2 export the CloudWatch plugin span metrics through the OTLP metrics
+            // exporter to the CloudWatch agent's OTLP endpoint (:4318).
+            ApplyDefaultOtlpEndpoint(options, OtelExporterOtlpMetricsEndpointConfig, DefaultSpanMetricsEndpoint);
+        }
+
         if (this.ShouldConfigureOtlpAwsExporter(OtlpSignal.Metrics, out _))
         {
             OtlpAwsMetricExporter.Configure(options);
@@ -441,7 +475,21 @@ public class Plugin :
     /// <returns>The configured metric provider builder</returns>
     public MeterProviderBuilder AfterConfigureMeterProvider(MeterProviderBuilder builder)
     {
-        if (!this.IsApplicationSignalsRuntimeEnabled())
+        if (this.RegistersSpanMetrics())
+        {
+            try
+            {
+                CloudWatchSpanMetricsWiring.AddSpanMetricsMeter(builder);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Could not subscribe the meter provider to the CloudWatch plugin span metrics.");
+            }
+        }
+
+        // V2 has no Application Signals metrics exporter: runtime metrics, when enabled, go through
+        // the standard (OTLP) metrics exporter with everything else.
+        if (!this.IsApplicationSignalsRuntimeEnabled() || !this.GetApmMode().EmitsApplicationSignalsMetrics())
         {
             return builder;
         }
@@ -450,7 +498,11 @@ public class Plugin :
         if (!string.IsNullOrEmpty(exporters) && exporters.Contains("none"))
         {
             Logger.Log(LogLevel.Information, "Install runtime metric filter in metrics collection.");
+
+            // Keeps the span metrics in dual (OTEL_METRICS_EXPORTER=otlp,none enables OTLP upstream).
+            var keepSpanMetrics = this.RegistersSpanMetrics();
             builder.AddView(instrument => instrument.Meter.Name == RuntimeMetricMeterName
+                || (keepSpanMetrics && instrument.Meter.Name == CloudWatchSpanMetricsWiring.ScopeName)
                 ? null
                 : MetricStreamConfiguration.Drop);
         }
@@ -723,6 +775,31 @@ public class Plugin :
             "false",
             StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// The CLOUDWATCH_APM_MODE in effect: <see cref="CloudWatchApmMode.V1"/> unless Application
+    /// Signals is enabled outside AWS Lambda. An unknown value resolves to v1.
+    /// </summary>
+    /// <returns>The mode.</returns>
+    internal CloudWatchApmMode GetApmMode()
+    {
+        if (!this.IsApplicationSignalsEnabled() || AwsSpanProcessingUtil.IsLambdaEnvironment() || IsFileBasedConfiguration())
+        {
+            return CloudWatchApmMode.V1;
+        }
+
+        CloudWatchApmModes.TryParse(System.Environment.GetEnvironmentVariable(CloudWatchApmModes.EnvironmentVariable), out var mode);
+        return mode;
+    }
+
+    /// <summary>
+    /// Whether the distribution registers the bundled CloudWatch plugin span metrics. Not under
+    /// OTEL_METRICS_EXPORTER=none: nothing would export them (Application Signals then drops every
+    /// instrument but its runtime metrics). The plugin would not mark the spans either, since it
+    /// marks them only when an OTLP metrics exporter is configured.
+    /// </summary>
+    /// <returns><see langword="true"/> in dual and v2 when the OTLP metrics exporter is enabled.</returns>
+    internal bool RegistersSpanMetrics() => this.GetApmMode().EmitsSpanMetrics() && !IsMetricsDisabled() && IsOtlpMetricsExporterEnabled();
+
     private static int GetMetricExportInterval()
     {
         var intervalConfigString = System.Environment.GetEnvironmentVariable(MetricExportIntervalConfig);
@@ -778,6 +855,50 @@ public class Plugin :
             LogLevel.Debug, "AWS Application Signals export protocol: %{0}", options.Protocol);
         Logger.Log(
             LogLevel.Debug, "AWS Application Signals export endpoint: %{0}", options.Endpoint);
+    }
+
+    // Whether the automatic instrumentation enables its OTLP metrics exporter, parsed as upstream
+    // does: unset or empty means OTLP, otherwise a comma-separated list with an exact "otlp" entry
+    // ("none" and unknown entries are ignored, so "otlp,none" still enables OTLP).
+    // OTEL_DOTNET_AUTO_METRICS_ENABLED=false: upstream builds no meter provider at all.
+    private static bool IsMetricsDisabled() =>
+        bool.TryParse(System.Environment.GetEnvironmentVariable(MetricsEnabledConfig), out var enabled) && !enabled;
+
+    // Parsed as upstream does (exact "true"). Upstream then configures exporters from the YAML file and
+    // ignores the OTEL_* exporter variables the mode logic reads, so CLOUDWATCH_APM_MODE is not supported.
+    private static bool IsFileBasedConfiguration() =>
+        System.Environment.GetEnvironmentVariable(FileBasedConfigurationEnabledConfig) == "true";
+
+    private static bool IsOtlpMetricsExporterEnabled()
+    {
+        var exporters = System.Environment.GetEnvironmentVariable(MetricExporterConfig);
+        if (string.IsNullOrEmpty(exporters))
+        {
+            return true;
+        }
+
+        return exporters!.Split(',').Any(exporter => exporter == "otlp");
+    }
+
+    /// <summary>
+    /// Sets a CLOUDWATCH_APM_MODE default endpoint on an upstream OTLP exporter. Only the
+    /// signal-specific variable (for example OTEL_EXPORTER_OTLP_METRICS_ENDPOINT) counts as an
+    /// explicit customer setting: the distribution's launch scripts and the CloudWatch agent
+    /// operator set the generic OTEL_EXPORTER_OTLP_ENDPOINT to the Application Signals endpoint
+    /// (:4316), so it is not treated as a choice for these signals. The default is an OTLP/HTTP
+    /// endpoint and is not applied when the exporter uses gRPC, or under file-based configuration.
+    /// </summary>
+    private static void ApplyDefaultOtlpEndpoint(OtlpExporterOptions options, string signalEndpointConfig, string defaultEndpoint)
+    {
+        if (!string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable(signalEndpointConfig))
+            || IsFileBasedConfiguration()
+            || options.Protocol != OtlpExportProtocol.HttpProtobuf)
+        {
+            return;
+        }
+
+        // Setting Endpoint in code disables the SDK's signal path handling, so this is the full URL.
+        options.Endpoint = new Uri(defaultEndpoint);
     }
 
     // Whether ServiceEvents actually came up. Initializing() runs before AfterConfigureTracerProvider,
@@ -907,6 +1028,116 @@ public class Plugin :
         else
         {
             activity.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+        }
+    }
+
+    /// <summary>
+    /// Resolves CLOUDWATCH_APM_MODE, logs it once, and in dual and v2 claims the CloudWatch plugin
+    /// wiring so that a standalone CloudWatchPlugin entry in OTEL_DOTNET_AUTO_PLUGINS registers
+    /// nothing.
+    /// </summary>
+    private void InitializeApmMode()
+    {
+        try
+        {
+            if (!this.IsApplicationSignalsEnabled())
+            {
+                return;
+            }
+
+            if (AwsSpanProcessingUtil.IsLambdaEnvironment())
+            {
+                if (CloudWatchApmModes.IsSet() && Interlocked.Exchange(ref apmModeLogged, 1) == 0)
+                {
+                    Logger.Log(LogLevel.Information, "CLOUDWATCH_APM_MODE is ignored on AWS Lambda; Lambda behavior is unchanged.");
+                }
+
+                return;
+            }
+
+            var value = System.Environment.GetEnvironmentVariable(CloudWatchApmModes.EnvironmentVariable);
+            var valid = CloudWatchApmModes.TryParse(value, out var mode);
+            var fileBased = IsFileBasedConfiguration();
+            if (Interlocked.Exchange(ref apmModeLogged, 1) == 0)
+            {
+                if (!valid)
+                {
+                    Logger.Log(LogLevel.Warning, "Invalid CLOUDWATCH_APM_MODE value \"{0}\"; expected v1, dual or v2. Using v1.", value);
+                }
+                else if (fileBased && mode != CloudWatchApmMode.V1)
+                {
+                    Logger.Log(
+                        LogLevel.Warning,
+                        "CLOUDWATCH_APM_MODE={0} is not supported with file-based configuration (OTEL_EXPERIMENTAL_FILE_BASED_CONFIGURATION_ENABLED=true). Using v1.",
+                        mode.ConfigValue());
+                }
+
+                if (fileBased)
+                {
+                    mode = CloudWatchApmMode.V1;
+                }
+
+                Logger.Log(LogLevel.Information, "CloudWatch APM mode: {0}", mode.ConfigValue());
+
+                if (mode.EmitsSpanMetrics() && IsMetricsDisabled())
+                {
+                    Logger.Log(
+                        LogLevel.Warning,
+                        "CLOUDWATCH_APM_MODE={0} but OTEL_DOTNET_AUTO_METRICS_ENABLED=false: span metrics are disabled.",
+                        mode.ConfigValue());
+                }
+                else if (mode.EmitsSpanMetrics() && !IsOtlpMetricsExporterEnabled())
+                {
+                    Logger.Log(
+                        LogLevel.Warning,
+                        "CLOUDWATCH_APM_MODE={0} but OTEL_METRICS_EXPORTER={1} does not enable the OTLP metrics exporter: span metrics are disabled. Unset OTEL_METRICS_EXPORTER or include otlp.",
+                        mode.ConfigValue(),
+                        System.Environment.GetEnvironmentVariable(MetricExporterConfig));
+                }
+                else if (mode.EmitsSpanMetrics()
+                    && (System.Environment.GetEnvironmentVariable(AutoPluginsConfig) ?? string.Empty).Contains(CloudWatchSpanMetricsWiring.StandalonePluginTypeName))
+                {
+                    Logger.Log(
+                        LogLevel.Information,
+                        "CLOUDWATCH_APM_MODE={0}: the distribution wires the bundled CloudWatch plugin span metrics; the CloudWatchPlugin entry in OTEL_DOTNET_AUTO_PLUGINS registers nothing.",
+                        mode.ConfigValue());
+                }
+            }
+
+            if (fileBased)
+            {
+                mode = CloudWatchApmMode.V1;
+            }
+
+            if (mode.EmitsSpanMetrics())
+            {
+                CloudWatchSpanMetricsWiring.Claim();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not resolve CLOUDWATCH_APM_MODE; using v1.");
+        }
+    }
+
+    // Dual and v2: registers the CloudWatch plugin's span metrics processor. The record-everything
+    // sampler is the distribution's own (AfterConfigureTracerProvider), so metrics see every span.
+    private void AddCloudWatchSpanMetricsProcessor(TracerProviderBuilder builder)
+    {
+        if (!this.RegistersSpanMetrics())
+        {
+            return;
+        }
+
+        try
+        {
+            CloudWatchSpanMetricsWiring.Claim();
+            CloudWatchSpanMetricsWiring.AddSpanMetricsProcessor(builder);
+            Logger.Log(LogLevel.Information, "CloudWatch plugin span metrics enabled (traces.span.metrics.*), exported by the OTLP metrics exporter");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Could not enable the CloudWatch plugin span metrics; continuing without them.");
         }
     }
 
