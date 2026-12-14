@@ -97,10 +97,13 @@ Copies of the plugin older than this change do not know the switch.
   them. Otherwise the span metrics (and in `v2` the traces) are sent to `localhost` and lost, and
   because the spans carry the span metrics marker, the CloudWatch backend does not derive the
   metrics for them either.
-- `v2` sends traces to `:4318` by default. **This default is open and under team discussion.** The
-  agent forwards OTLP traces on `:4318` to the X-Ray OTLP endpoint, which needs Transaction Search
-  (trace segment destination CloudWatch Logs); otherwise the agent drops them (`HTTP 400`).
-  Workaround: set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to the `:4316` traces endpoint.
+- `v2` sends traces as OTLP to `:4318` by default. **This default is open and under team
+  discussion.** The agent forwards OTLP traces on `:4318` to the X-Ray OTLP endpoint, which needs
+  Transaction Search (trace segment destination CloudWatch Logs); otherwise the agent drops them
+  (`HTTP 400`). **Enable Transaction Search before using `v2`.** Pointing `v2` traces at `:4316` is
+  not an equivalent: the agent's `traces/application_signals` pipeline converts them to X-Ray
+  segments and sends them with `PutTraceSegments`, so `v2` would no longer be OpenTelemetry end to
+  end.
 - The CloudWatch agent's `spanmetrics` connector (`default:otel`, EKS add-on
   `otlp.spanMetrics.enabled`) ignores the span marker, so in `v2` the spans sent to `:4318` are
   metered a second time (scope `spanmetricsconnector`). `dual` sends traces to `:4316` and is not
