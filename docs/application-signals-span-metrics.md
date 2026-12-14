@@ -33,7 +33,9 @@ by the standard OTLP metrics exporter, normally to the CloudWatch agent's OTLP e
   as unset. The generic `OTEL_EXPORTER_OTLP_ENDPOINT` does not, because the distribution's launch
   scripts (`instrument.sh`, `adot-launch.sh`, `adot-launch.cmd`, the PowerShell module) and the
   CloudWatch agent operator set it to the Application Signals endpoint (`:4316`). This differs on
-  purpose from the Java distribution, where a generic endpoint also counts as explicit.
+  purpose from the Java distribution, where a generic endpoint also counts as explicit. The operator
+  also sets `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to `:4316`, which does count as explicit (see
+  below).
 - The `:4318` defaults are OTLP/HTTP endpoints. They are not applied when the exporter uses gRPC
   (`OTEL_EXPORTER_OTLP_METRICS_PROTOCOL` or `OTEL_EXPORTER_OTLP_PROTOCOL` set to `grpc`).
 - `dual` and `v2` need the OTLP metrics exporter. The automatic instrumentation's default exporter is
@@ -101,16 +103,20 @@ Copies of the plugin older than this change do not know the switch.
   discussion.** The agent forwards OTLP traces on `:4318` to the X-Ray OTLP endpoint, which needs
   Transaction Search (trace segment destination CloudWatch Logs); otherwise the agent drops them
   (`HTTP 400`). **Enable Transaction Search before using `v2`.** Pointing `v2` traces at `:4316` is
-  not an equivalent: the agent's `traces/application_signals` pipeline converts them to X-Ray
+  not equivalent: the agent's `traces/application_signals` pipeline converts them to X-Ray
   segments and sends them with `PutTraceSegments`, so `v2` would no longer be OpenTelemetry end to
   end.
 - The CloudWatch agent's `spanmetrics` connector (`default:otel`, EKS add-on
   `otlp.spanMetrics.enabled`) ignores the span marker, so in `v2` the spans sent to `:4318` are
   metered a second time (scope `spanmetricsconnector`). `dual` sends traces to `:4316` and is not
   affected.
-- The CloudWatch agent operator injects `OTEL_METRICS_EXPORTER=none` for auto-instrumented pods. To
-  use `dual` or `v2` there, set on the workload `CLOUDWATCH_APM_MODE`, `OTEL_METRICS_EXPORTER=otlp`
-  (or remove the injected value), and the agent endpoints above.
+- The CloudWatch agent operator injects `OTEL_METRICS_EXPORTER=none` and
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://cloudwatch-agent.amazon-cloudwatch:4316/v1/traces` for
+  auto-instrumented .NET pods; it does not override variables the workload already sets. To use
+  `dual` or `v2` there, set on the workload `CLOUDWATCH_APM_MODE`, `OTEL_METRICS_EXPORTER=otlp`, and
+  the agent endpoints above. **In `v2`, also set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to
+  `http://cloudwatch-agent.amazon-cloudwatch:4318/v1/traces`**: the injected `:4316` value counts as
+  explicit, so without it `v2` traces keep going to `:4316`.
 
 ## Example
 
@@ -119,4 +125,6 @@ export OTEL_AWS_APPLICATION_SIGNALS_ENABLED=true
 export CLOUDWATCH_APM_MODE=dual
 # Required when the CloudWatch agent is not on localhost (for example on EKS):
 export OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://cloudwatch-agent.amazon-cloudwatch:4318/v1/metrics
+# In v2 (Transaction Search enabled), also send the traces to the agent's OTLP endpoint:
+# export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://cloudwatch-agent.amazon-cloudwatch:4318/v1/traces
 ```
