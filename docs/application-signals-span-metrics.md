@@ -110,12 +110,13 @@ Copies of the plugin older than this change do not know the switch.
   `otlp.spanMetrics.enabled`) ignores the span marker, so in `v2` the spans sent to `:4318` are
   metered a second time (scope `spanmetricsconnector`). `dual` sends traces to `:4316` and is not
   affected.
-- The CloudWatch agent operator injects `OTEL_METRICS_EXPORTER=none` and
-  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://cloudwatch-agent.amazon-cloudwatch:4316/v1/traces` for
-  auto-instrumented .NET pods; it does not override variables the workload already sets. To use
-  `dual` or `v2` there, set on the workload `CLOUDWATCH_APM_MODE`, `OTEL_METRICS_EXPORTER=otlp`, and
-  the agent endpoints above. **In `v2`, also set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to
-  `http://cloudwatch-agent.amazon-cloudwatch:4318/v1/traces`**: the injected `:4316` value counts as
+- The CloudWatch agent operator injects `OTEL_METRICS_EXPORTER=none` and an
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` on the agent service's `:4316` (on Linux
+  `http://cloudwatch-agent.amazon-cloudwatch:4316/v1/traces`) for auto-instrumented .NET pods; it
+  does not override variables the workload already sets. To use `dual` or `v2` there, set on the
+  workload `CLOUDWATCH_APM_MODE`, `OTEL_METRICS_EXPORTER=otlp`, and the agent endpoints above. **In
+  `v2`, also set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to the same agent host on `:4318`** (on Linux
+  `http://cloudwatch-agent.amazon-cloudwatch:4318/v1/traces`): the injected `:4316` value counts as
   explicit, so without it `v2` traces keep going to `:4316`.
 
 ## Example
@@ -125,6 +126,6 @@ export OTEL_AWS_APPLICATION_SIGNALS_ENABLED=true
 export CLOUDWATCH_APM_MODE=dual
 # Required when the CloudWatch agent is not on localhost (for example on EKS):
 export OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://cloudwatch-agent.amazon-cloudwatch:4318/v1/metrics
-# In v2 (Transaction Search enabled), also send the traces to the agent's OTLP endpoint:
+# In v2 (Transaction Search enabled), also send the traces to the agent's OTLP endpoint (Linux EKS):
 # export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://cloudwatch-agent.amazon-cloudwatch:4318/v1/traces
 ```
