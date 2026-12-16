@@ -723,6 +723,17 @@ public class Plugin :
             "false",
             StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Whether a custom OTLP traces endpoint is configured. Per the OTLP exporter spec,
+    /// OTEL_EXPORTER_OTLP_ENDPOINT is the fallback when OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is not set,
+    /// so either one counts. Empty values are treated as unset.
+    /// </summary>
+    /// <param name="tracesEndpoint">Value of OTEL_EXPORTER_OTLP_TRACES_ENDPOINT.</param>
+    /// <param name="endpoint">Value of OTEL_EXPORTER_OTLP_ENDPOINT.</param>
+    /// <returns><c>true</c> when either value is non-empty.</returns>
+    internal static bool HasCustomTracesEndpoint(string? tracesEndpoint, string? endpoint) =>
+        !string.IsNullOrEmpty(tracesEndpoint) || !string.IsNullOrEmpty(endpoint);
+
     private static int GetMetricExportInterval()
     {
         var intervalConfigString = System.Environment.GetEnvironmentVariable(MetricExportIntervalConfig);
@@ -990,8 +1001,7 @@ public class Plugin :
 
     private bool HasCustomTracesEndpoint()
     {
-        // detect if running in AWS Lambda environment
-        return OtelExporterOtlpTracesEndpoint != null || OtelExporterOtlpEndpoint != null;
+        return HasCustomTracesEndpoint(OtelExporterOtlpTracesEndpoint, OtelExporterOtlpEndpoint);
     }
 
     private bool ShouldConfigureOtlpAwsExporter(OtlpSignal signal, out bool isLegacyPath)
