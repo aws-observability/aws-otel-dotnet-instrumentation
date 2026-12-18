@@ -39,6 +39,18 @@ runs:
     shell: bash
     run: docker logout public.ecr.aws
 
+  # setup-trivy installs Trivy on Windows by running Trivy's install.sh under Git Bash, which extracts the
+  # release .zip with `unzip`. Current CodeBuild Windows images do not provide unzip, so install it if missing.
+  - name: Make unzip available for the Trivy installer
+    if: runner.os == 'Windows'
+    shell: pwsh
+    run: |
+      if (Get-Command unzip -ErrorAction SilentlyContinue) { exit 0 }
+      choco install unzip -y --no-progress
+      if ($LASTEXITCODE -ne 0) { throw "choco install unzip failed with exit code $LASTEXITCODE" }
+      $chocoBin = Join-Path $(if ($env:ChocolateyInstall) { $env:ChocolateyInstall } else { "$env:ProgramData\chocolatey" }) 'bin'
+      Add-Content $env:GITHUB_PATH $chocoBin
+
   - name: Run Trivy vulnerability scanner on image
     uses: aquasecurity/trivy-action@97e0b3872f55f89b95b2f65b3dbab56962816478 # v0.34.2
     with:
