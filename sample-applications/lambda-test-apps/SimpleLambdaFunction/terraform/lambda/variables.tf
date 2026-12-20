@@ -33,3 +33,9 @@ variable "enable_collector_layer" {
   description = "Enables building and usage of a layer for the collector. If false, it means either the SDK layer includes the collector or it is not used."
   default     = false
 }
+
+variable "lambda_role_arn" {
+  type        = string
+  description = "ARN of an existing IAM role to use as the Lambda execution role. If empty, a new role is created. A supplied role is used as-is (no policies are attached), so it must trust lambda.amazonaws.com and grant s3:ListAllMyBuckets on *, plus the managed policies AWSLambdaBasicExecutionRole (arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole) and AWSXRayDaemonWriteAccess (arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess)."
+  default     = ""
+}
