@@ -1483,6 +1483,170 @@ public class AwsMetricAttributesGeneratorTest
     }
 
     [Fact]
+    public void TestMessagingStableOperationTypeFallback()
+    {
+        // messaging.operation.type is used when messaging.operation is absent.
+        Dictionary<string, object?> attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeMessagingSystem, "kafka" },
+            { AttributeMessagingOperationType, "send" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "kafka", "send");
+
+        // messaging.operation.type alone still selects the messaging branch.
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeMessagingOperationType, "send" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, UnknownRemoteService, "send");
+
+        // messaging.operation (legacy) keeps priority when both are present.
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeMessagingSystem, "kafka" },
+            { AttributeMessagingOperation, "publish" },
+            { AttributeMessagingOperationType, "send" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "kafka", "publish");
+    }
+
+    [Fact]
+    public void TestRemoteServiceFromStableServerAndNetworkPeerAttributes()
+    {
+        // server.address and server.port (port recorded as int, as HttpClient does)
+        Dictionary<string, object?> attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeServerAddress, "www.example.com" },
+            { AttributeServerPort, 8080 },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "www.example.com:8080", UnknownRemoteOperation);
+
+        // server.address without a port
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeServerAddress, "www.example.com" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "www.example.com", UnknownRemoteOperation);
+
+        // network.peer.address and network.peer.port
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeNetworkPeerAddress, "10.0.0.1" },
+            { AttributeNetworkPeerPort, 5432L },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "10.0.0.1:5432", UnknownRemoteOperation);
+
+        // server.address takes priority over network.peer.address
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeServerAddress, "www.example.com" },
+            { AttributeNetworkPeerAddress, "10.0.0.1" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "www.example.com", UnknownRemoteOperation);
+
+        // Existing attributes keep priority: net.peer.name over server.address
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeNetPeerName, "legacy.example.com" },
+            { AttributeNetPeerPort, 8081L },
+            { AttributeServerAddress, "www.example.com" },
+            { AttributeServerPort, 8080 },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "legacy.example.com:8081", UnknownRemoteOperation);
+
+        // Existing attributes keep priority: url.full over server.address
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeUrlFull, "http://url.example.com/payment/123" },
+            { AttributeServerAddress, "www.example.com" },
+            { AttributeServerPort, 8080 },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "url.example.com:80", "/payment");
+    }
+
+    [Fact]
+    public void TestRemoteServiceAndOperationFromLegacyHttpAttributes()
+    {
+        // http.url (legacy) is used for both RemoteService and RemoteOperation, http.method for the method.
+        Dictionary<string, object?> attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeHttpUrl, "http://www.example.com/payment/123" },
+            { AttributeHttpMethod, "GET" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "www.example.com:80", "GET /payment");
+
+        // http.url is the last resort for RemoteService: server.address wins over it.
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeHttpUrl, "http://www.example.com/payment/123" },
+            { AttributeServerAddress, "server.example.com" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "server.example.com", "/payment");
+
+        // Stable attributes keep priority over legacy ones.
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeUrlFull, "http://new.example.com/orders/1" },
+            { AttributeHttpUrl, "http://old.example.com/payment/123" },
+            { AttributeHttpRequestMethod, "POST" },
+            { AttributeHttpMethod, "GET" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "new.example.com:80", "POST /orders");
+    }
+
+    [Fact]
+    public void TestRemoteServicePortWithNonLongValues()
+    {
+        // A boxed int port used to throw InvalidCastException when unboxed as long.
+        Dictionary<string, object?> attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeNetPeerName, "www.example.com" },
+            { AttributeNetPeerPort, 8081 },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "www.example.com:8081", UnknownRemoteOperation);
+
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeNetSockPeerAddr, "192.168.0.0" },
+            { AttributeNetSockPeerPort, "8081" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "192.168.0.0:8081", UnknownRemoteOperation);
+
+        // A port that is not a number is ignored.
+        attributesCombination = new Dictionary<string, object?>
+        {
+            { AttributeNetPeerName, "www.example.com" },
+            { AttributeNetPeerPort, "not-a-port" },
+        };
+        this.ValidateExpectedRemoteAttributes(attributesCombination, "www.example.com", UnknownRemoteOperation);
+    }
+
+    [Fact]
+    public void TestDBClientSpanWithNetworkPeerAttributes()
+    {
+        Dictionary<string, object> attributesCombination = new Dictionary<string, object>
+        {
+            { AttributeDbSystem, "postgresql" },
+            { AttributeDbName, "db_name" },
+            { AttributeNetworkPeerAddress, "10.0.0.1" },
+            { AttributeNetworkPeerPort, 5432 },
+        };
+        this.ValidateRemoteResourceAttributes(attributesCombination, "DB::Connection", "db_name|10.0.0.1|5432", "db_name|10.0.0.1|5432", false);
+
+        // server.address keeps priority over network.peer.address
+        attributesCombination = new Dictionary<string, object>
+        {
+            { AttributeDbSystem, "postgresql" },
+            { AttributeDbName, "db_name" },
+            { AttributeServerAddress, "abc.com" },
+            { AttributeServerPort, 5432L },
+            { AttributeNetworkPeerAddress, "10.0.0.1" },
+            { AttributeNetworkPeerPort, 5432 },
+        };
+        this.ValidateRemoteResourceAttributes(attributesCombination, "DB::Connection", "db_name|abc.com|5432", "db_name|abc.com|5432", false);
+    }
+
+    [Fact]
     public void TestNoMetricWhenConsumerProcessWithConsumerParent()
     {
         Activity? spanDataMock = this.testSource.StartActivity("test", ActivityKind.Consumer);

@@ -200,8 +200,10 @@ internal class AwsMetricAttributeGenerator : IMetricAttributeGenerator
     ///
     /// if the selected attributes are still producing the UnknownRemoteService or
     /// UnknownRemoteOperation, `net.peer.name`, `net.peer.port`, `net.peer.sock.addr`,
-    /// `net.peer.sock.port` and `http.url` will be used to derive the RemoteService. And `http.method`
-    /// and `http.url` will be used to derive the RemoteOperation.
+    /// `net.peer.sock.port`, `url.full`, `server.address`, `server.port`, `network.peer.address`,
+    /// `network.peer.port` and `http.url` will be used to derive the RemoteService. And
+    /// `http.request.method` (or `http.method`) and `url.full` (or `http.url`) will be used to derive
+    /// the RemoteOperation.
     /// </summary>
     private static PresignedUrlAttribution? SetRemoteServiceAndOperation(Activity span, ActivityTagsCollection attributes)
     {
@@ -246,10 +248,11 @@ internal class AwsMetricAttributeGenerator : IMetricAttributeGenerator
             remoteService = GetRemoteService(span, AttributeFaasInvokedName);
             remoteOperation = GetRemoteOperation(span, AttributeFaasTrigger);
         }
-        else if (IsKeyPresent(span, AttributeMessagingSystem) || IsKeyPresent(span, AttributeMessagingOperation))
+        else if (IsKeyPresent(span, AttributeMessagingSystem) || IsKeyPresent(span, AttributeMessagingOperation) ||
+                 IsKeyPresent(span, AttributeMessagingOperationType))
         {
             remoteService = GetRemoteService(span, AttributeMessagingSystem);
-            remoteOperation = GetRemoteOperation(span, AttributeMessagingOperation);
+            remoteOperation = GetRemoteOperation(span, GetLegacyOrStableKey(span, AttributeMessagingOperation, AttributeMessagingOperationType));
         }
         else if (IsKeyPresent(span, AttributeGraphqlOperationType))
         {
@@ -305,17 +308,13 @@ internal class AwsMetricAttributeGenerator : IMetricAttributeGenerator
     private static string GenerateRemoteOperation(Activity span)
     {
         string remoteOperation = UnknownRemoteOperation;
-        if (IsKeyPresent(span, AttributeUrlFull))
+        string? httpUrl = GetUrlFull(span);
+        if (httpUrl != null)
         {
-            string? httpUrl = (string?)span.GetTagItem(AttributeUrlFull);
             try
             {
-                Uri url;
-                if (httpUrl != null)
-                {
-                    url = new Uri(httpUrl);
-                    remoteOperation = ExtractAPIPathValue(url.AbsolutePath);
-                }
+                Uri url = new Uri(httpUrl);
+                remoteOperation = ExtractAPIPathValue(url.AbsolutePath);
             }
             catch (UriFormatException)
             {
@@ -323,9 +322,9 @@ internal class AwsMetricAttributeGenerator : IMetricAttributeGenerator
             }
         }
 
-        if (IsKeyPresent(span, AttributeHttpRequestMethod))
+        string? httpMethod = GetHttpMethod(span);
+        if (httpMethod != null)
         {
-            string? httpMethod = (string?)span.GetTagItem(AttributeHttpRequestMethod);
             remoteOperation = httpMethod + " " + remoteOperation;
         }
 
@@ -343,43 +342,35 @@ internal class AwsMetricAttributeGenerator : IMetricAttributeGenerator
         if (IsKeyPresent(span, AttributeNetPeerName))
         {
             remoteService = GetRemoteService(span, AttributeNetPeerName);
-            if (IsKeyPresent(span, AttributeNetPeerPort))
-            {
-                long? port = (long?)span.GetTagItem(AttributeNetPeerPort);
-                remoteService += ":" + port;
-            }
+            remoteService += GetPortSuffix(span, AttributeNetPeerPort);
         }
         else if (IsKeyPresent(span, AttributeNetSockPeerAddr))
         {
             remoteService = GetRemoteService(span, AttributeNetSockPeerAddr);
-            if (IsKeyPresent(span, AttributeNetSockPeerPort))
-            {
-                long? port = (long?)span.GetTagItem(AttributeNetSockPeerPort);
-                remoteService += ":" + port;
-            }
+            remoteService += GetPortSuffix(span, AttributeNetSockPeerPort);
         }
         else if (IsKeyPresent(span, AttributeUrlFull))
         {
-            string? httpUrl = (string?)span.GetTagItem(AttributeUrlFull);
-            try
-            {
-                if (httpUrl != null)
-                {
-                    Uri url = new Uri(httpUrl);
-                    if (!string.IsNullOrEmpty(url.Host))
-                    {
-                        remoteService = url.Host;
-                        if (url.Port != -1)
-                        {
-                            remoteService += ":" + url.Port;
-                        }
-                    }
-                }
-            }
-            catch (UriFormatException)
-            {
-                Logger.Log(LogLevel.Trace, "invalid http.url attribute: {0}", httpUrl);
-            }
+            remoteService = GetRemoteServiceFromUrl((string?)span.GetTagItem(AttributeUrlFull));
+        }
+
+        // Stable semantic convention fallbacks. They are only used when none of the attributes above
+        // are present, so spans that already resolve a remote service keep the same value.
+        else if (IsKeyPresent(span, AttributeServerAddress))
+        {
+            remoteService = GetRemoteService(span, AttributeServerAddress);
+            remoteService += GetPortSuffix(span, AttributeServerPort);
+        }
+        else if (IsKeyPresent(span, AttributeNetworkPeerAddress))
+        {
+            remoteService = GetRemoteService(span, AttributeNetworkPeerAddress);
+            remoteService += GetPortSuffix(span, AttributeNetworkPeerPort);
+        }
+
+        // Legacy http.url, used as a last resort.
+        else if (IsKeyPresent(span, AttributeHttpUrl))
+        {
+            remoteService = GetRemoteServiceFromUrl((string?)span.GetTagItem(AttributeHttpUrl));
         }
         else
         {
@@ -387,6 +378,64 @@ internal class AwsMetricAttributeGenerator : IMetricAttributeGenerator
         }
 
         return remoteService;
+    }
+
+    // Returns url.full if present, otherwise http.url (legacy).
+    private static string? GetUrlFull(Activity span)
+    {
+        return (string?)span.GetTagItem(AttributeUrlFull) ?? (string?)span.GetTagItem(AttributeHttpUrl);
+    }
+
+    private static string GetRemoteServiceFromUrl(string? httpUrl)
+    {
+        string remoteService = UnknownRemoteService;
+        try
+        {
+            if (httpUrl != null)
+            {
+                Uri url = new Uri(httpUrl);
+                if (!string.IsNullOrEmpty(url.Host))
+                {
+                    remoteService = url.Host;
+                    if (url.Port != -1)
+                    {
+                        remoteService += ":" + url.Port;
+                    }
+                }
+            }
+        }
+        catch (UriFormatException)
+        {
+            Logger.Log(LogLevel.Trace, "invalid http.url attribute: {0}", httpUrl);
+        }
+
+        return remoteService;
+    }
+
+    // Returns ":<port>" for the port attribute, or an empty string if it is absent or not a number.
+    // Instrumentations record ports as int or long (and occasionally as string), so the value is
+    // converted instead of being unboxed as long, which throws InvalidCastException for a boxed int.
+    private static string GetPortSuffix(Activity span, string portKey)
+    {
+        long? port = GetPort(span.GetTagItem(portKey));
+        return port != null ? ":" + port : string.Empty;
+    }
+
+    private static long? GetPort(object? portValue)
+    {
+        switch (portValue)
+        {
+            case long l:
+                return l;
+            case int i:
+                return i;
+            case short sh:
+                return sh;
+            case string str when long.TryParse(str, out long parsed):
+                return parsed;
+            default:
+                return null;
+        }
     }
 
     /// <summary>
@@ -806,6 +855,12 @@ internal class AwsMetricAttributeGenerator : IMetricAttributeGenerator
         {
             var connectionString = span.GetTagItem(AttributeDbConnectionString);
             dbConnection = BuildDbConnection(connectionString?.ToString());
+        }
+        else if (IsKeyPresent(span, AttributeNetworkPeerAddress))
+        {
+            var networkPeerAddress = span.GetTagItem(AttributeNetworkPeerAddress);
+            var networkPeerPort = span.GetTagItem(AttributeNetworkPeerPort);
+            dbConnection = BuildDbConnection(networkPeerAddress?.ToString(), networkPeerPort == null ? null : Convert.ToInt64(networkPeerPort));
         }
 
         // return empty resource identifier if db server is not found
