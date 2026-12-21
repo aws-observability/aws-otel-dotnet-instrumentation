@@ -13,7 +13,7 @@ namespace AWS.Distro.OpenTelemetry.AutoInstrumentation.Tests.Exporter.Xray.Udp;
 public class OtlpExporterUtilsTest
 {
     [Fact]
-    public void ExportRejectsOversizedBatchWithoutAffectingNextBatch()
+    public void ExportTruncatesOversizedSpanWithoutAffectingNextBatch()
     {
         using var exporter = new XrayUdpExporter(Resource.Empty);
         using var normalActivity = new Activity("normal span").Start();
@@ -25,7 +25,8 @@ public class OtlpExporterUtilsTest
         activity.SetTag("large.attribute", new string('x', 100_000));
         activity.Stop();
 
-        Assert.Equal(ExportResult.Failure, exporter.Export(new Batch<Activity>(activity)));
+        // A single oversized span is truncated to fit in one datagram instead of being dropped
+        Assert.Equal(ExportResult.Success, exporter.Export(new Batch<Activity>(activity)));
 
         using var nextActivity = new Activity("following span").Start();
         nextActivity.Stop();

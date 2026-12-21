@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Reflection;
@@ -21,9 +22,20 @@ public class XrayUdpExporter : BaseExporter<Activity>
     private static readonly ILoggerFactory Factory = LoggerFactory.Create(builder => builder.AddProvider(new ConsoleLoggerProvider()));
     private static readonly ILogger Logger = Factory.CreateLogger<XrayUdpExporter>();
 
+    /// <summary>
+    /// Largest encoding buffer. A single span encoding to more than this cannot be truncated and is dropped.
+    /// This bounds the memory a pathological span can take on a small Lambda function.
+    /// </summary>
+    internal const int MaxEncodeBufferSize = 8 * 1024 * 1024;
+
+    // Same size as the buffer used before payloads were size checked, larger than any payload that fits
+    private const int InitialEncodeBufferSize = 65527;
+
     private UdpExporter udpExporter;
     private string signalPrefix;
     private Resource processResource;
+    private int maxPayloadSize;
+    private Func<IReadOnlyList<Activity>, EncodedSpans> encode;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="XrayUdpExporter"/> class.
@@ -45,36 +57,87 @@ public class XrayUdpExporter : BaseExporter<Activity>
         this.udpExporter = new UdpExporter(endpoint);
         this.signalPrefix = signalPrefix ?? UdpExporter.DefaultFormatOtelTracesBinaryPrefix;
         this.processResource = processResource;
+        this.maxPayloadSize = MaxPayloadSizeFor(this.signalPrefix);
+        this.encode = this.Encode;
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="XrayUdpExporter"/> class that sends through the given UDP exporter.
+    /// </summary>
+    internal XrayUdpExporter(Resource processResource, UdpExporter udpExporter, string signalPrefix)
+    {
+        this.udpExporter = udpExporter;
+        this.signalPrefix = signalPrefix;
+        this.processResource = processResource;
+        this.maxPayloadSize = MaxPayloadSizeFor(signalPrefix);
+        this.encode = this.Encode;
+    }
+
+    internal static int MaxPayloadSizeFor(string signalPrefix)
+    {
+        return UdpSpanPayload.MaxPayloadSize(Encoding.UTF8.GetByteCount(UdpExporter.ProtocolHeader) + Encoding.UTF8.GetByteCount(signalPrefix));
     }
 
     /// <inheritdoc/>
     public override ExportResult Export(in Batch<Activity> batch)
     {
-        // Chose 65,527 because this is the max size of the data in UDP Datagram
-        byte[] serializedData = new byte[65527];
-
         try
         {
-            int serializedDataLength = OtlpExporterUtils.WriteTraceData(ref serializedData, 0, this.processResource, batch);
-
-            if (serializedData == null || serializedDataLength == -1)
+            // A batch from the batch processor can only be enumerated once, so copy it before encoding. The copy
+            // is pooled so the common case allocates nothing beyond what encoding and sending already did.
+            Activity[] rented = ArrayPool<Activity>.Shared.Rent((int)Math.Max(1, Math.Min(batch.Count, int.MaxValue)));
+            int count = 0;
+            try
             {
-                return ExportResult.Failure;
-            }
+                foreach (Activity activity in batch)
+                {
+                    if (count == rented.Length)
+                    {
+                        Activity[] larger = ArrayPool<Activity>.Shared.Rent(rented.Length * 2);
+                        Array.Copy(rented, larger, count);
+                        ArrayPool<Activity>.Shared.Return(rented, clearArray: true);
+                        rented = larger;
+                    }
 
-            this.udpExporter.SendData(serializedData, 0, serializedDataLength, this.signalPrefix);
-            return ExportResult.Success;
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException is IndexOutOfRangeException or ArgumentException)
-        {
-            Logger.LogWarning("Dropped batch of {SpanCount} spans: exceeds UDP size limit", batch.Count);
-            return ExportResult.Failure;
+                    rented[count++] = activity;
+                }
+
+                if (count == 0)
+                {
+                    return ExportResult.Success;
+                }
+
+                // Common case: the batch fits in one datagram and is sent as encoded, as before
+                EncodedSpans encoded = EncodeSpans(this.processResource, rented, count);
+                if (encoded.Buffer != null && encoded.Length <= this.maxPayloadSize)
+                {
+                    return this.Send(count, new ArraySegment<byte>(encoded.Buffer, 0, encoded.Length)) ? ExportResult.Success : ExportResult.Failure;
+                }
+
+                var spans = new Activity[count];
+                Array.Copy(rented, spans, count);
+                return this.ExportSplit(spans, encoded);
+            }
+            finally
+            {
+                // Clear so the pool does not keep the activities alive
+                ArrayPool<Activity>.Shared.Return(rented, clearArray: true);
+            }
         }
         catch (Exception ex)
         {
             Logger.LogError($"Error exporting spans: {ex.Message}");
             return ExportResult.Failure;
         }
+    }
+
+    /// <summary>
+    /// Encodes spans as an ExportTraceServiceRequest, growing the buffer up to <see cref="MaxEncodeBufferSize"/>.
+    /// </summary>
+    internal static EncodedSpans EncodeSpans(Resource resource, IReadOnlyList<Activity> spans)
+    {
+        Activity[] items = spans as Activity[] ?? spans.ToArray();
+        return EncodeSpans(resource, items, items.Length);
     }
 
     /// <inheritdoc/>
@@ -88,6 +151,153 @@ public class XrayUdpExporter : BaseExporter<Activity>
         catch (Exception ex)
         {
             Logger.LogError($"Error shutting down exporter: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Encodes spans as an ExportTraceServiceRequest, growing the buffer up to <see cref="MaxEncodeBufferSize"/>.
+    /// </summary>
+    private static EncodedSpans EncodeSpans(Resource resource, Activity[] items, int count, bool estimateFirst = false)
+    {
+        int size = InitialEncodeBufferSize;
+        if (estimateFirst)
+        {
+            // Chunks of a split batch often hold a large span, so size their buffer up front
+            size = (int)Math.Min(Math.Max(size, EstimateEncodedSize(resource, items, count)), MaxEncodeBufferSize);
+        }
+
+        while (true)
+        {
+            byte[] buffer = new byte[size];
+            try
+            {
+                int length = OtlpExporterUtils.WriteTraceData(ref buffer, 0, resource, new Batch<Activity>(items, count));
+                if (length == -1)
+                {
+                    throw new InvalidOperationException("The OTLP trace serializer is not available");
+                }
+
+                return new EncodedSpans(buffer, length);
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is IndexOutOfRangeException or ArgumentException)
+            {
+                // The serializer never grows the buffer it is given, see OtlpExporterUtils.WriteTraceData
+                if (size >= MaxEncodeBufferSize)
+                {
+                    return new EncodedSpans(null, size);
+                }
+
+                // Jump to the estimated size rather than doubling through several failed attempts
+                long next = (long)size * 2;
+                if (size == InitialEncodeBufferSize)
+                {
+                    next = Math.Max(next, EstimateEncodedSize(resource, items, count));
+                }
+
+                size = (int)Math.Min(next, MaxEncodeBufferSize);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns a generous estimate of the encoded size of spans, from the UTF-8 size of their strings plus a fixed
+    /// allowance per field. Only used once a batch is known not to fit in the initial buffer.
+    /// </summary>
+    internal static long EstimateEncodedSize(Resource resource, Activity[] items, int count)
+    {
+        long size = 4096 + EstimateAttributesSize((IEnumerable<KeyValuePair<string, object?>>)resource.Attributes);
+        for (int i = 0; i < count; i++)
+        {
+            Activity activity = items[i];
+            size += 256 + Utf8Size(activity.DisplayName) + Utf8Size(activity.TraceStateString) + Utf8Size(activity.StatusDescription)
+                + Utf8Size(activity.Source.Name) + Utf8Size(activity.Source.Version) + EstimateAttributesSize(activity.TagObjects);
+            foreach (ActivityEvent activityEvent in activity.Events)
+            {
+                size += 32 + Utf8Size(activityEvent.Name) + EstimateAttributesSize(activityEvent.Tags);
+            }
+
+            foreach (ActivityLink link in activity.Links)
+            {
+                size += 64 + Utf8Size(link.Context.TraceState) + EstimateAttributesSize(link.Tags);
+            }
+        }
+
+        return size;
+    }
+
+    private static long EstimateAttributesSize(IEnumerable<KeyValuePair<string, object?>>? attributes)
+    {
+        long size = 0;
+        if (attributes == null)
+        {
+            return size;
+        }
+
+        foreach (var attribute in attributes)
+        {
+            size += 16 + Utf8Size(attribute.Key) + EstimateValueSize(attribute.Value);
+        }
+
+        return size;
+    }
+
+    private static long EstimateValueSize(object? value)
+    {
+        switch (value)
+        {
+            case string text:
+                return Utf8Size(text);
+            case System.Collections.IEnumerable items:
+                long size = 8;
+                foreach (object? item in items)
+                {
+                    size += 8 + (item is string itemText ? Utf8Size(itemText) : 16);
+                }
+
+                return size;
+            default:
+                return 16;
+        }
+    }
+
+    private static long Utf8Size(string? value)
+    {
+        return value == null ? 0 : Encoding.UTF8.GetByteCount(value);
+    }
+
+    private ExportResult ExportSplit(Activity[] spans, EncodedSpans encoded)
+    {
+        // Split by encoded size so one oversized batch does not drop every span in it
+        var result = ExportResult.Success;
+        foreach (var (spanCount, payload) in UdpSpanPayload.BuildPayloads(spans, this.encode, this.maxPayloadSize, encoded: encoded))
+        {
+            // A failed datagram does not stop the remaining ones from being sent
+            if (payload == null || !this.Send(spanCount, payload.Value))
+            {
+                result = ExportResult.Failure;
+            }
+        }
+
+        return result;
+    }
+
+    private EncodedSpans Encode(IReadOnlyList<Activity> spans)
+    {
+        Activity[] items = spans as Activity[] ?? spans.ToArray();
+        return EncodeSpans(this.processResource, items, items.Length, estimateFirst: true);
+    }
+
+    private bool Send(int spanCount, ArraySegment<byte> payload)
+    {
+        try
+        {
+            this.udpExporter.SendData(payload.Array!, payload.Offset, payload.Count, this.signalPrefix);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError("Error exporting {SpanCount} span(s): {Message}", spanCount, ex.Message);
             return false;
         }
     }
@@ -119,7 +329,7 @@ internal class UdpExporter
         this.udpClient.Client.ReceiveTimeout = 1000; // Optional: Set timeout
     }
 
-    internal void SendData(byte[] data, int offset, int serializedDataLength, string signalFormatPrefix)
+    internal virtual void SendData(byte[] data, int offset, int serializedDataLength, string signalFormatPrefix)
     {
         string base64EncodedString = Convert.ToBase64String(data, offset, serializedDataLength);
         string message = $"{ProtocolHeader}{signalFormatPrefix}{base64EncodedString}";

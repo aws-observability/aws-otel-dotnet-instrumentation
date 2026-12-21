@@ -11,6 +11,11 @@ For any change that affects end users of this package, please add an entry under
 If your change does not need a CHANGELOG entry, add the "skip changelog" label to your PR.
 
 ## Unreleased
+- fix: on Lambda, X-Ray UDP span exports larger than the 65,507 byte datagram limit are split across datagrams instead
+  of being dropped with `Message too long`; a single oversized span has its longest string attributes truncated and
+  is marked with `aws.otel.udp.truncated`. A span that still does not fit is dropped alone, and a failed datagram no
+  longer stops the rest of the batch from being sent.
+  ([aws-otel-python-instrumentation#915](https://github.com/aws-observability/aws-otel-python-instrumentation/issues/915))
 - fix: in Lambda, treat empty `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` values as
   unset, so traces fall back to the X-Ray UDP exporter instead of being dropped
   ([#513](https://github.com/aws-observability/aws-otel-dotnet-instrumentation/pull/513))
