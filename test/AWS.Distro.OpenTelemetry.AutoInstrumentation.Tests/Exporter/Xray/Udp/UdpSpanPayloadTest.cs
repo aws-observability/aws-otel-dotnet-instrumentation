@@ -3,7 +3,6 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using AWS.Distro.OpenTelemetry.Exporter.Xray.Udp;
@@ -699,32 +698,6 @@ public sealed class UdpSpanPayloadTest : IDisposable
         }
 
         return spans.ToArray();
-    }
-
-    private sealed class RecordingUdpExporter : UdpExporter
-    {
-        private readonly Func<int, bool>? shouldFail;
-        private int calls;
-
-        internal RecordingUdpExporter(Func<int, bool>? shouldFail = null)
-        {
-            this.shouldFail = shouldFail;
-        }
-
-        internal int Calls => this.calls;
-
-        internal ConcurrentQueue<ArraySegment<byte>> Sent { get; } = new ConcurrentQueue<ArraySegment<byte>>();
-
-        internal override void SendData(byte[] data, int offset, int serializedDataLength, string signalFormatPrefix)
-        {
-            int call = Interlocked.Increment(ref this.calls);
-            if (this.shouldFail?.Invoke(call) == true)
-            {
-                throw new SocketException((int)SocketError.MessageSize);
-            }
-
-            this.Sent.Enqueue(new ArraySegment<byte>(data, offset, serializedDataLength));
-        }
     }
 
     private sealed class RecordingLogger : ILogger

@@ -295,6 +295,17 @@ public class XrayUdpExporter : BaseExporter<Activity>
             this.udpExporter.SendData(payload.Array!, payload.Offset, payload.Count, this.signalPrefix);
             return true;
         }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.MessageSize)
+        {
+            // Payloads are sized for the 65,507 byte IPv4 limit that Lambda accepts; some OSes default lower
+            int datagramSize = Encoding.UTF8.GetByteCount(UdpExporter.ProtocolHeader) + Encoding.UTF8.GetByteCount(this.signalPrefix) + ((payload.Count + 2) / 3 * 4);
+            Logger.LogError(
+                "Error exporting {SpanCount} span(s): the OS rejected a {DatagramSize} byte UDP datagram as too large. Spans are sized for the {Limit} byte UDP limit; this host may allow less (for example macOS net.inet.udp.maxdgram)",
+                spanCount,
+                datagramSize,
+                UdpSpanPayload.MaxUdpDatagramSize);
+            return false;
+        }
         catch (Exception ex)
         {
             Logger.LogError("Error exporting {SpanCount} span(s): {Message}", spanCount, ex.Message);
