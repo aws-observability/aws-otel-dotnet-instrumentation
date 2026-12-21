@@ -11,6 +11,11 @@ For any change that affects end users of this package, please add an entry under
 If your change does not need a CHANGELOG entry, add the "skip changelog" label to your PR.
 
 ## Unreleased
+- fix: Application Signals and the X-Ray sampler now also read the stable and legacy semantic convention names
+  they missed: `messaging.operation.type`, `server.address`/`server.port`, `network.peer.address`/`network.peer.port`,
+  `http.url`, `http.method` and `http.target` (used only as fallbacks when the attribute read today is absent),
+  and a port recorded as `int` or string no longer throws when deriving `aws.remote.service`
+  ([#517](https://github.com/aws-observability/aws-otel-dotnet-instrumentation/pull/517))
 - fix: in Lambda, treat empty `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` values as
   unset, so traces fall back to the X-Ray UDP exporter instead of being dropped
   ([#513](https://github.com/aws-observability/aws-otel-dotnet-instrumentation/pull/513))
