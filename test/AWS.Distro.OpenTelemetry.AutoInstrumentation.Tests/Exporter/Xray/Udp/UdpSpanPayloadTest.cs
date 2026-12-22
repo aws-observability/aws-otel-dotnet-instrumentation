@@ -51,6 +51,26 @@ public sealed class UdpSpanPayloadTest : IDisposable
         Assert.True(DatagramSize(new byte[MaxSize + 1]) > UdpSpanPayload.MaxUdpDatagramSize);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(1_000)]
+    [InlineData(49_104)]
+    public void BuildMessageMatchesHeaderPrefixAndBase64(int length)
+    {
+        // The datagram is built without an intermediate string; it must equal the string based encoding
+        var random = new Random(length);
+        var buffer = new byte[length + 7];
+        random.NextBytes(buffer);
+
+        byte[] message = UdpExporter.BuildMessage(buffer, 3, length, SampledPrefix);
+
+        Assert.Equal(Encoding.UTF8.GetBytes(UdpExporter.ProtocolHeader + SampledPrefix + Convert.ToBase64String(buffer, 3, length)), message);
+        Assert.True(length != MaxSize || message.Length <= UdpSpanPayload.MaxUdpDatagramSize);
+    }
+
     [Fact]
     public void SmallBatchIsEncodedOnce()
     {

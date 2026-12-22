@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Buffers;
+using System.Buffers.Text;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Reflection;
@@ -342,12 +343,10 @@ internal class UdpExporter
 
     internal virtual void SendData(byte[] data, int offset, int serializedDataLength, string signalFormatPrefix)
     {
-        string base64EncodedString = Convert.ToBase64String(data, offset, serializedDataLength);
-        string message = $"{ProtocolHeader}{signalFormatPrefix}{base64EncodedString}";
+        byte[] messageBytes = BuildMessage(data, offset, serializedDataLength, signalFormatPrefix);
 
         try
         {
-            byte[] messageBytes = Encoding.UTF8.GetBytes(message);
             this.udpClient.Send(messageBytes, messageBytes.Length, this.host, this.port);
         }
         catch (Exception ex)
@@ -355,6 +354,27 @@ internal class UdpExporter
             Logger.LogError($"Error sending UDP data: {ex.Message}");
             throw;
         }
+    }
+
+    /// <summary>
+    /// Builds the datagram: protocol header, signal prefix and the base64 encoded payload, as UTF-8 bytes.
+    /// The payload is base64 encoded straight into the datagram buffer. Going through a string would allocate
+    /// about three times the payload size, and for payloads over ~32 KB put the string on the large object heap.
+    /// </summary>
+    internal static byte[] BuildMessage(byte[] data, int offset, int length, string signalFormatPrefix)
+    {
+        int headerLength = Encoding.UTF8.GetByteCount(ProtocolHeader);
+        int prefixLength = Encoding.UTF8.GetByteCount(signalFormatPrefix);
+        var message = new byte[headerLength + prefixLength + Base64.GetMaxEncodedToUtf8Length(length)];
+        int position = Encoding.UTF8.GetBytes(ProtocolHeader, 0, ProtocolHeader.Length, message, 0);
+        position += Encoding.UTF8.GetBytes(signalFormatPrefix, 0, signalFormatPrefix.Length, message, position);
+        OperationStatus status = Base64.EncodeToUtf8(new ReadOnlySpan<byte>(data, offset, length), new Span<byte>(message, position, message.Length - position), out _, out int written);
+        if (status != OperationStatus.Done || position + written != message.Length)
+        {
+            throw new InvalidOperationException($"Base64 encoding of the UDP payload failed: {status}");
+        }
+
+        return message;
     }
 
     internal void Shutdown()
