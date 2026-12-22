@@ -67,6 +67,9 @@
     <!-- Also referenced with PrivateAssets="All" by the main project. Referenced directly here so
          OtlpExporterUtilsTest can exercise the reflection binding against the resolved OTLP exporter. -->
     <ProjectReference Include="..\..\exporters\AWS.Distro.OpenTelemetry.Exporter.Xray.Udp\AWS.Distro.OpenTelemetry.Exporter.Xray.Udp.csproj" Aliases="global,XrayUdpExporter" />
+    <!-- Also referenced with PrivateAssets="All" by the main project. Referenced directly here so
+         SamplingRuleApplierTest can exercise X-Ray sampling rule matching. -->
+    <ProjectReference Include="..\..\src\OpenTelemetry.Sampler.AWS\OpenTelemetry.Sampler.AWS.csproj" />
   </ItemGroup>
 
   <ItemGroup>

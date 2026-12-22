@@ -99,6 +99,13 @@ internal class SamplingRuleApplier
         string? httpMethod = null;
         string? httpHost = null;
 
+        // Fallback values: legacy http.target / http.url / http.method, and stable server.address
+        // for the host. They are only used when the attribute read above is not present.
+        string? legacyHttpTarget = null;
+        string? legacyHttpUrl = null;
+        string? legacyHttpMethod = null;
+        string? serverAddress = null;
+
         if (samplingParameters.Tags is not null)
         {
             foreach (var tag in samplingParameters.Tags)
@@ -119,22 +126,33 @@ internal class SamplingRuleApplier
                 {
                     httpHost = (string?)tag.Value;
                 }
+                else if (tag.Key.Equals(SemanticConventions.AttributeHttpTarget, StringComparison.Ordinal))
+                {
+                    legacyHttpTarget = tag.Value as string;
+                }
+                else if (tag.Key.Equals(SemanticConventions.AttributeHttpUrl, StringComparison.Ordinal))
+                {
+                    legacyHttpUrl = tag.Value as string;
+                }
+                else if (tag.Key.Equals(SemanticConventions.AttributeHttpMethod, StringComparison.Ordinal))
+                {
+                    legacyHttpMethod = tag.Value as string;
+                }
+                else if (tag.Key.Equals(SemanticConventions.AttributeServerAddress, StringComparison.Ordinal))
+                {
+                    serverAddress = tag.Value as string;
+                }
             }
         }
 
-        // URL path may be in either http.target or http.url
-        if (httpTarget == null && httpUrl != null)
-        {
-            var schemeEndIndex = httpUrl.IndexOf("://", StringComparison.Ordinal);
+        httpMethod ??= legacyHttpMethod;
+        httpHost ??= serverAddress;
 
-            // Per spec, http.url is always populated with scheme://host/target. If scheme doesn't
-            // match, assume it's bad instrumentation and ignore.
-            if (schemeEndIndex > 0)
-            {
-                var pathIndex = httpUrl.IndexOf('/', schemeEndIndex + "://".Length);
-                httpTarget = pathIndex < 0 ? "/" : httpUrl.Substring(pathIndex);
-            }
-        }
+        // URL path may be in either url.path or url.full, with legacy http.target and http.url as
+        // fallbacks in that order.
+        httpTarget ??= GetPathFromUrl(httpUrl);
+        httpTarget ??= legacyHttpTarget;
+        httpTarget ??= GetPathFromUrl(legacyHttpUrl);
 
         var serviceName = (string)resource.Attributes.FirstOrDefault(kvp =>
                 kvp.Key.Equals("service.name", StringComparison.Ordinal)).Value;
@@ -302,6 +320,25 @@ internal class SamplingRuleApplier
 
         return cloudPlatform == null ? string.Empty :
             Matcher.XRayCloudPlatform.TryGetValue(cloudPlatform, out var value) ? value : string.Empty;
+    }
+
+    // Per spec, url.full (http.url) is always populated with scheme://host/target. If scheme doesn't
+    // match, assume it's bad instrumentation and ignore.
+    private static string? GetPathFromUrl(string? url)
+    {
+        if (url == null)
+        {
+            return null;
+        }
+
+        var schemeEndIndex = url.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEndIndex > 0)
+        {
+            var pathIndex = url.IndexOf('/', schemeEndIndex + "://".Length);
+            return pathIndex < 0 ? "/" : url.Substring(pathIndex);
+        }
+
+        return null;
     }
 
     private static string GetArn(in SamplingParameters samplingParameters, Resource resource)

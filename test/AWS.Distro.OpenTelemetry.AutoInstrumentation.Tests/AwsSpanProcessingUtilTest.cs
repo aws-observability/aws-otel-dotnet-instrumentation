@@ -515,6 +515,121 @@ public class AwsSpanProcessingUtilTest
     }
 
     [Fact]
+    public void TestIsConsumerProcessSpanWithStableMessagingOperationType()
+    {
+        var spanDataMock = this.testSource.StartActivity("test", ActivityKind.Consumer);
+        spanDataMock.SetTag(AttributeMessagingOperationType, MessagingOperationValues.Process);
+        Assert.True(AwsSpanProcessingUtil.IsConsumerProcessSpan(spanDataMock));
+        spanDataMock.Dispose();
+
+        // messaging.operation (legacy) keeps priority when both are present.
+        spanDataMock = this.testSource.StartActivity("test", ActivityKind.Consumer);
+        spanDataMock.SetTag(AttributeMessagingOperation, MessagingOperationValues.Receive);
+        spanDataMock.SetTag(AttributeMessagingOperationType, MessagingOperationValues.Process);
+        Assert.False(AwsSpanProcessingUtil.IsConsumerProcessSpan(spanDataMock));
+        spanDataMock.Dispose();
+    }
+
+    [Fact]
+    public void TestAwsSdkSqsConsumerSpanWithStableMessagingOperationType()
+    {
+        ActivitySource awsActivitySource = new ActivitySource("Amazon.AWS.AWSClientInstrumentation");
+        var spanDataMock = awsActivitySource.StartActivity("SQS.ReceiveMessage", ActivityKind.Consumer);
+        spanDataMock.SetTag(AttributeAWSServiceName, "SQS");
+        spanDataMock.SetTag(AttributeMessagingOperationType, MessagingOperationValues.Process);
+        spanDataMock.Start();
+        Assert.False(AwsSpanProcessingUtil.ShouldGenerateServiceMetricAttributes(spanDataMock));
+        Assert.False(AwsSpanProcessingUtil.ShouldGenerateDependencyMetricAttributes(spanDataMock));
+        spanDataMock.Dispose();
+
+        spanDataMock = awsActivitySource.StartActivity("SQS.ReceiveMessage", ActivityKind.Consumer);
+        spanDataMock.SetTag(AttributeAWSServiceName, "SQS");
+        spanDataMock.SetTag(AttributeMessagingOperationType, MessagingOperationValues.Receive);
+        spanDataMock.Start();
+        Assert.True(AwsSpanProcessingUtil.ShouldGenerateServiceMetricAttributes(spanDataMock));
+        Assert.True(AwsSpanProcessingUtil.ShouldGenerateDependencyMetricAttributes(spanDataMock));
+        spanDataMock.Dispose();
+    }
+
+    [Fact]
+    public void TestGetIngressOperationInvalidNameAndLegacyTargetAndMethod()
+    {
+        var spanDataMock = this.testSource.StartActivity("test", ActivityKind.Server);
+        spanDataMock.DisplayName = string.Empty;
+        spanDataMock.SetTag(AttributeHttpMethod, "GET");
+        spanDataMock.SetTag(AttributeHttpTarget, "/users/123");
+        spanDataMock.Start();
+        Assert.Equal("GET /users", AwsSpanProcessingUtil.GetIngressOperation(spanDataMock));
+        spanDataMock.Dispose();
+
+        // Span name equal to the legacy http.method is treated as invalid as before.
+        spanDataMock = this.testSource.StartActivity("test", ActivityKind.Server);
+        spanDataMock.DisplayName = "GET";
+        spanDataMock.SetTag(AttributeHttpMethod, "GET");
+        spanDataMock.SetTag(AttributeHttpTarget, "/users/123");
+        spanDataMock.Start();
+        Assert.Equal("GET /users", AwsSpanProcessingUtil.GetIngressOperation(spanDataMock));
+        spanDataMock.Dispose();
+    }
+
+    [Fact]
+    public void TestGetIngressOperationStableAttributesTakePriorityOverLegacy()
+    {
+        var spanDataMock = this.testSource.StartActivity("test", ActivityKind.Server);
+        spanDataMock.DisplayName = string.Empty;
+        spanDataMock.SetTag(AttributeHttpRequestMethod, "POST");
+        spanDataMock.SetTag(AttributeHttpMethod, "GET");
+        spanDataMock.SetTag(AttributeUrlPath, "/orders/1");
+        spanDataMock.SetTag(AttributeHttpTarget, "/users/123");
+        spanDataMock.Start();
+        Assert.Equal("POST /orders", AwsSpanProcessingUtil.GetIngressOperation(spanDataMock));
+        spanDataMock.Dispose();
+    }
+
+    [Fact]
+    public void TestGetIngressOperationValidNameWithLegacyTargetIsUnchanged()
+    {
+        // Only url.path forces the operation to be derived from the path; a valid span name on a
+        // span that only has http.target keeps being used, as before.
+        var spanDataMock = this.testSource.StartActivity("test", ActivityKind.Server);
+        spanDataMock.DisplayName = "ValidName";
+        spanDataMock.SetTag(AttributeHttpMethod, "GET");
+        spanDataMock.SetTag(AttributeHttpTarget, "/users/123");
+        spanDataMock.Start();
+        Assert.Equal("ValidName", AwsSpanProcessingUtil.GetIngressOperation(spanDataMock));
+        spanDataMock.Dispose();
+    }
+
+#if !NETFRAMEWORK
+    [Fact]
+    public void TestGetIngressOperationRouteDataWithLegacyHttpMethod()
+    {
+        var routeTemplate = "/test/{id}";
+        var contextMock = new Mock<HttpContext>();
+        var featuresMock = new Mock<IFeatureCollection>();
+        var exceptionHandlerFeatureMock = new Mock<IExceptionHandlerPathFeature>();
+        var routeEndpoint = new RouteEndpoint(
+            requestDelegate: (context) => Task.CompletedTask,
+            routePattern: RoutePatternFactory.Parse(routeTemplate),
+            order: 0,
+            metadata: new EndpointMetadataCollection(),
+            displayName: "RouteTemplateTest");
+        exceptionHandlerFeatureMock.Setup(f => f.Endpoint).Returns(routeEndpoint);
+        featuresMock.Setup(f => f.Get<IExceptionHandlerPathFeature>()).Returns(exceptionHandlerFeatureMock.Object);
+        contextMock.Setup(c => c.Features).Returns(featuresMock.Object);
+
+        Activity? spanDataMock = this.testSource.StartActivity("test", ActivityKind.Server);
+        spanDataMock.DisplayName = string.Empty;
+        spanDataMock.SetTag(AttributeHttpMethod, "GET");
+        spanDataMock.SetTag(AttributeHttpTarget, "/test/1");
+        spanDataMock.SetCustomProperty("HttpContextWeakRef", new WeakReference<HttpContext>(contextMock.Object));
+        spanDataMock.Start();
+        Assert.Equal("GET " + routeTemplate, GetIngressOperation(spanDataMock));
+        spanDataMock.Dispose();
+    }
+#endif
+
+    [Fact]
     public void TestSqlDialectKeywordsOrder()
     {
         List<string> keywords = AwsSpanProcessingUtil.GetDialectKeywords();

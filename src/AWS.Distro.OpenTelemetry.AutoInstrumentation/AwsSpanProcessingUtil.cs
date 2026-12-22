@@ -34,6 +34,11 @@ internal sealed class AwsSpanProcessingUtil
     // https://github.com/open-telemetry/opentelemetry-dotnet-contrib/blob/f1fd71fdb60146be6399ecfd0dd90243e4c8cf1b/src/OpenTelemetry.Instrumentation.AspNet/Implementation/HttpInListener.cs#L94
     public const string AttributeUrlQuery = "url.query"; // replaces: "http.target" (AttributeHttpTarget)
     public const string AttributeServerSocketAddress = "server.socket.address"; // replaces: "net.peer.ip" (AttributeNetPeerIp)
+    public const string AttributeNetworkPeerAddress = "network.peer.address"; // replaces: "net.sock.peer.addr" (AttributeNetSockPeerAddr)
+    public const string AttributeNetworkPeerPort = "network.peer.port"; // replaces: "net.sock.peer.port" (AttributeNetSockPeerPort)
+
+    // https://github.com/open-telemetry/semantic-conventions/blob/v1.26.0/docs/messaging/messaging-spans.md
+    public const string AttributeMessagingOperationType = "messaging.operation.type"; // replaces: "messaging.operation" (AttributeMessagingOperation)
 
     // Default attribute values if no valid span attribute value is identified
     internal static readonly string UnknownService = "UnknownService";
@@ -213,7 +218,7 @@ internal sealed class AwsSpanProcessingUtil
 #endif
             if (!string.IsNullOrEmpty(routePattern))
             {
-                string? httpMethod = (string?)span.GetTagItem(AttributeHttpRequestMethod);
+                string? httpMethod = GetHttpMethod(span);
                 operation = httpMethod + " " + routePattern;
             }
             else
@@ -321,6 +326,18 @@ internal sealed class AwsSpanProcessingUtil
         return IsKeyPresent(span, legacyKey) ? legacyKey : stableKey;
     }
 
+    // Returns http.request.method if present, otherwise http.method (legacy).
+    internal static string? GetHttpMethod(Activity span)
+    {
+        return (string?)span.GetTagItem(AttributeHttpRequestMethod) ?? (string?)span.GetTagItem(AttributeHttpMethod);
+    }
+
+    // Returns messaging.operation (legacy) if present, otherwise messaging.operation.type (stable).
+    internal static string? GetMessagingOperation(Activity span)
+    {
+        return (string?)span.GetTagItem(GetLegacyOrStableKey(span, AttributeMessagingOperation, AttributeMessagingOperationType));
+    }
+
     internal static bool IsAwsSDKSpan(Activity span)
     {
         // https://opentelemetry.io/docs/specs/semconv/cloud-providers/aws-sdk/
@@ -350,7 +367,7 @@ internal sealed class AwsSpanProcessingUtil
 
     internal static bool IsConsumerProcessSpan(Activity spanData)
     {
-        string? messagingOperation = (string?)spanData.GetTagItem(AttributeMessagingOperation);
+        string? messagingOperation = GetMessagingOperation(spanData);
         return ActivityKind.Consumer.Equals(spanData.Kind) && MessagingOperationValues.Process.Equals(messagingOperation);
     }
 
@@ -381,11 +398,6 @@ internal sealed class AwsSpanProcessingUtil
     private static string? GetUrlPath(Activity span)
     {
         return (string?)span.GetTagItem(AttributeUrlPath) ?? (string?)span.GetTagItem(AttributeHttpTarget);
-    }
-
-    private static string? GetHttpMethod(Activity span)
-    {
-        return (string?)span.GetTagItem(AttributeHttpRequestMethod) ?? (string?)span.GetTagItem(AttributeHttpMethod);
     }
 
     /// <summary>
@@ -480,7 +492,7 @@ internal sealed class AwsSpanProcessingUtil
 
     private static bool IsSqsReceiveMessageConsumerSpan(Activity span)
     {
-        string? messagingOperation = (string?)span.GetTagItem(AttributeMessagingOperation);
+        string? messagingOperation = GetMessagingOperation(span);
 
         ActivityKind spanKind = span.Kind;
         ActivitySource spanActivitySource = span.Source;
@@ -538,24 +550,20 @@ internal sealed class AwsSpanProcessingUtil
     private static string GenerateIngressOperation(Activity span)
     {
         string operation = UnknownOperation;
-        if (IsKeyPresent(span, AttributeUrlPath))
-        {
-            object? httpTarget = span.GetTagItem(AttributeUrlPath);
 
-            // get the first part from API path string as operation value
-            // the more levels/parts we get from API path the higher chance for getting high cardinality
-            // data
-            if (httpTarget != null)
+        // url.path is read first; http.target (legacy) is the fallback.
+        string? httpTarget = GetUrlPath(span);
+
+        // get the first part from API path string as operation value
+        // the more levels/parts we get from API path the higher chance for getting high cardinality
+        // data
+        if (httpTarget != null)
+        {
+            operation = ExtractAPIPathValue(httpTarget);
+            string? httpMethod = GetHttpMethod(span);
+            if (httpMethod != null)
             {
-                operation = ExtractAPIPathValue((string)httpTarget);
-                if (IsKeyPresent(span, AttributeHttpRequestMethod))
-                {
-                    string? httpMethod = (string?)span.GetTagItem(AttributeHttpRequestMethod);
-                    if (httpMethod != null)
-                    {
-                        operation = httpMethod + " " + operation;
-                    }
-                }
+                operation = httpMethod + " " + operation;
             }
         }
 
