@@ -11,6 +11,11 @@ For any change that affects end users of this package, please add an entry under
 If your change does not need a CHANGELOG entry, add the "skip changelog" label to your PR.
 
 ## Unreleased
+- fix: on Lambda, X-Ray UDP span exports larger than the 65,507 byte datagram limit are split across datagrams instead
+  of being dropped with `Message too long`; a single oversized span has its longest string attributes truncated and
+  is marked with `aws.otel.udp.truncated`. A span that still does not fit is dropped alone, and a failed datagram no
+  longer stops the rest of the batch from being sent.
+  ([#518](https://github.com/aws-observability/aws-otel-dotnet-instrumentation/pull/518))
 - fix: Application Signals and the X-Ray sampler now also read the stable and legacy semantic convention names
   they missed: `messaging.operation.type`, `server.address`/`server.port`, `network.peer.address`/`network.peer.port`,
   `http.url`, `http.method` and `http.target` (used only as fallbacks when the attribute read today is absent),

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System.Diagnostics;
+using System.Text;
 using AWS.Distro.OpenTelemetry.Exporter.Xray.Udp;
 using OpenTelemetry;
 using OpenTelemetry.Proto.Collector.Trace.V1;
@@ -13,9 +14,23 @@ namespace AWS.Distro.OpenTelemetry.AutoInstrumentation.Tests.Exporter.Xray.Udp;
 public class OtlpExporterUtilsTest
 {
     [Fact]
-    public void ExportRejectsOversizedBatchWithoutAffectingNextBatch()
+    public void ExportSendsSmallSpanOverUdpSocket()
     {
+        // A real socket send; the datagram is small enough for every OS default limit
         using var exporter = new XrayUdpExporter(Resource.Empty);
+        using var activity = new Activity("normal span").Start();
+        activity.Stop();
+
+        Assert.Equal(ExportResult.Success, exporter.Export(new Batch<Activity>(activity)));
+    }
+
+    [Fact]
+    public void ExportTruncatesOversizedSpanWithoutAffectingNextBatch()
+    {
+        // Payloads are recorded rather than sent: a 65 KB datagram is valid on Lambda (Linux) but is
+        // rejected by the default UDP limit on macOS, so a real send would make this test OS dependent
+        var sender = new RecordingUdpExporter();
+        using var exporter = new XrayUdpExporter(Resource.Empty, sender, UdpExporter.DefaultFormatOtelTracesBinaryPrefix);
         using var normalActivity = new Activity("normal span").Start();
         normalActivity.Stop();
 
@@ -25,11 +40,28 @@ public class OtlpExporterUtilsTest
         activity.SetTag("large.attribute", new string('x', 100_000));
         activity.Stop();
 
-        Assert.Equal(ExportResult.Failure, exporter.Export(new Batch<Activity>(activity)));
+        // A single oversized span is truncated to fit in one datagram instead of being dropped
+        Assert.Equal(ExportResult.Success, exporter.Export(new Batch<Activity>(activity)));
 
         using var nextActivity = new Activity("following span").Start();
         nextActivity.Stop();
         Assert.Equal(ExportResult.Success, exporter.Export(new Batch<Activity>(nextActivity)));
+
+        var payloads = sender.Sent.ToList();
+        Assert.Equal(3, payloads.Count);
+        var names = new List<string>();
+        foreach (var payload in payloads)
+        {
+            string message = UdpExporter.ProtocolHeader + UdpExporter.DefaultFormatOtelTracesBinaryPrefix + Convert.ToBase64String(payload.Array!, payload.Offset, payload.Count);
+            Assert.True(Encoding.UTF8.GetByteCount(message) <= UdpSpanPayload.MaxUdpDatagramSize);
+            var span = Assert.Single(ExportTraceServiceRequest.Parser.ParseFrom(payload.Array, payload.Offset, payload.Count).ResourceSpans.SelectMany(rs => rs.ScopeSpans).SelectMany(ss => ss.Spans));
+            names.Add(span.Name);
+        }
+
+        Assert.Equal(new[] { "normal span", "oversized span", "following span" }, names);
+        var truncated = ExportTraceServiceRequest.Parser.ParseFrom(payloads[1].Array, payloads[1].Offset, payloads[1].Count).ResourceSpans[0].ScopeSpans[0].Spans[0];
+        Assert.Equal(new[] { "large.attribute" }, truncated.Attributes.Single(kv => kv.Key == UdpSpanPayload.TruncatedAttributeKey).Value.ArrayValue.Values.Select(value => value.StringValue));
+        Assert.Matches(@"\.\.\.\[truncated: 100000 -> \d+ bytes\]$", truncated.Attributes.Single(kv => kv.Key == "large.attribute").Value.StringValue);
     }
 
     [Fact]
