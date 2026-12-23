@@ -11,6 +11,8 @@ For any change that affects end users of this package, please add an entry under
 If your change does not need a CHANGELOG entry, add the "skip changelog" label to your PR.
 
 ## Unreleased
+- chore: upgrade `YamlDotNet` from 16.3.0 to 18.1.2 to address CVE-2026-142212
+  ([#519](https://github.com/aws-observability/aws-otel-dotnet-instrumentation/pull/519))
 - fix: on Lambda, X-Ray UDP span exports larger than the 65,507 byte datagram limit are split across datagrams instead
   of being dropped with `Message too long`; a single oversized span has its longest string attributes truncated and
   is marked with `aws.otel.udp.truncated`. A span that still does not fit is dropped alone, and a failed datagram no
