@@ -11,6 +11,10 @@ For any change that affects end users of this package, please add an entry under
 If your change does not need a CHANGELOG entry, add the "skip changelog" label to your PR.
 
 ## Unreleased
+- fix: AWS SDK requests keep the `Lineage` field (used by Lambda recursive loop detection) and any other
+  non-trace-context fields of an existing `X-Amzn-Trace-Id` header when the trace context is injected, instead of
+  replacing the whole header with only `Root`, `Parent` and `Sampled`
+  ([#520](https://github.com/aws-observability/aws-otel-dotnet-instrumentation/pull/520))
 - chore: upgrade `YamlDotNet` from 16.3.0 to 18.1.2 to address CVE-2026-142212
   ([#519](https://github.com/aws-observability/aws-otel-dotnet-instrumentation/pull/519))
 - fix: on Lambda, X-Ray UDP span exports larger than the 65,507 byte datagram limit are split across datagrams instead
