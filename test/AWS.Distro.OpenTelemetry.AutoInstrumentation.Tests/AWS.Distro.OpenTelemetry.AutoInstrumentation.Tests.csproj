@@ -70,6 +70,9 @@
     <!-- Also referenced with PrivateAssets="All" by the main project. Referenced directly here so
          SamplingRuleApplierTest can exercise X-Ray sampling rule matching. -->
     <ProjectReference Include="..\..\src\OpenTelemetry.Sampler.AWS\OpenTelemetry.Sampler.AWS.csproj" />
+    <!-- Also referenced with PrivateAssets="All" by the main project. Referenced directly here so
+         AWSPropagatorPipelineHandlerTest can exercise X-Ray trace header injection. -->
+    <ProjectReference Include="..\..\src\OpenTelemetry.Instrumentation.AWS\OpenTelemetry.Instrumentation.AWS.csproj" />
   </ItemGroup>
 
   <ItemGroup>
